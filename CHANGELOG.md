@@ -2,6 +2,10 @@
 
 All notable changes to Slide Atlas. Newest first. Versions follow semantic versioning; 0.x is an early beta: it works, but expect changes.
 
+## Unreleased
+
+- README: a status and roadmap section (this is a first MVP; what is next and what is being considered), and a screenshot of a decision card.
+
 ## 0.4.0 — 2026-12-20
 
 First public release. Anyone with a Mac can run it on their own decks: nothing personal is built into the code.

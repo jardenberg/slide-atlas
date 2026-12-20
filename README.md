@@ -4,6 +4,12 @@ A local, searchable archive of every slide you have presented. Slide Atlas finds
 
 It runs only on your Mac. Nothing is uploaded, and your original files are never changed.
 
+**Status: a first MVP (0.4).** Built to explore the idea and get an early version out; it works, but expect rough edges. See [Status and roadmap](#status-and-roadmap).
+
+![A decision card in Slide Atlas: fifteen looks of one slide, with the evidence and what yes and no mean](docs/decision-cards.webp)
+
+*A decision card. Slide Atlas suggests which slides are versions of one slide, labels every fact with how it is known, and you decide with a key press. In the archive it was built on, the cards cover thousands of slides: 1,517 slide versions in 284 suggestions, plus 690 sets of identical-looking copies.*
+
 ## What it does
 
 - **Finds your decks.** Every `.pptx` and `.ppsx` file Spotlight knows of, plus your Desktop, Documents and Downloads folders, including local copies in iCloud Drive, Google Drive, OneDrive and Dropbox. Online-only cloud files are skipped, never downloaded. Each unique file is copied once into a local store, named by its fingerprint.
@@ -89,7 +95,55 @@ Your decisions are kept apart from the database, in `decisions.jsonl` in the dat
 - PowerPoint only for now: no Keynote, Google Slides or PDF.
 - Previews are approximate where marked: SmartArt and charts are not drawn (their text is searchable), and embedded fonts in some formats fall back to similar fonts.
 - Language guesses cover Swedish, English, Danish, Norwegian, German, French, Spanish, Finnish and Dutch, and are less sure on slides with little text.
-- This is an early version (0.x), built first for one speaker's archive. See [CHANGELOG.md](CHANGELOG.md).
+- This is an early version (0.x), a first MVP built for one speaker's archive. See [Status and roadmap](#status-and-roadmap) and [CHANGELOG.md](CHANGELOG.md).
+
+## Status and roadmap
+
+**This is a first minimum viable product (MVP).** Slide Atlas was built quickly, to explore the idea on one real archive (mine) and to get an early version out, not to be finished. It works: in the archive it was built on, it reads 336 decks and about 6,400 unique slides. But expect rough edges, and expect changes between 0.x releases. A release may need a rebuild; your decisions are always kept.
+
+The working rule so far: get a version working, use it for real, then fix in batches. Hardening for security and robustness waits until after real use. That is why there is no login and the app answers only on your own Mac.
+
+### How it got here
+
+- **0.1.0** First working slice: recent PowerPoint decks on one Mac, a page per slide and per deck, search that keeps å, ä and ö apart, and every fact labelled with how it is known.
+- **0.2.0 and 0.2.1** Every PowerPoint deck already downloaded, whatever its date. Search limited to slide text, titles or speaker notes, after the first real test.
+- **0.3.0** Decision cards: the atlas suggests which slides are versions of one slide, and you decide. A language guess for each slide, and links between a slide and its translation.
+- **0.4.0** Your names and folders moved into settings, so anyone with a Mac can run it. First public release.
+
+Details in [CHANGELOG.md](CHANGELOG.md).
+
+### Next: real use
+
+I am using it for my own work: finding slides, reviewing the decision cards, and starting a client deck from it. What gets in the way is fixed in batches in 0.4.x. Questions the use should answer: what "the same slide" really means in practice (the same words in another design, edited wording, or just the layout), how to collect slides while searching, and whether the dates and the found decks match what I remember.
+
+### Candidates for the next releases
+
+Which comes first is decided after real use. Building decks is the main reason Slide Atlas exists, so it weighs most.
+
+- **Build a new deck from chosen slides.** Collect slides while searching, then have AI reflow their content into your own current template, rather than copying old styling. The source of each slide goes into the speaker notes. The content this needs is already stored: text, notes, alt text, images and chart data.
+- **AI captions, as an option.** A short caption and a one-line claim for each slide, so pictures and short slides become findable, plus lists of the people quoted and the brands and models shown. The same step finds translations that share no words, such as "Möjligheter" and "Opportunities". This sends slides to an AI service, so it will be switched off by default, say exactly what leaves your Mac, and have a cost cap. Today nothing leaves your Mac.
+- **Search by meaning.** A language model that runs locally, for Swedish and English, so a search finds slides that say the same thing in other words.
+- **More formats.** Keynote (through Keynote's own export), decks that exist only as PDF, Google Slides (read-only), and old .ppt files from PowerPoint 97–2003.
+- **More places.** Online-only cloud files fetched on request, newest first and within limits, instead of skipped. Later, read-only access to Dropbox, OneDrive, SharePoint and Google Drive, old backup disks and archives.
+- **On stage.** Find the slide that answers an audience question in seconds, from a phone on your own private network, with an offline pack of starred slides.
+- **Always on, and reachable from AI assistants.** Run as a service on an always-on Mac that restarts by itself, with a backup of your decisions, and an MCP server so assistants such as Claude can search the atlas and fetch slides. The app's JSON API (`/api/search`) is the starting point. This needs the security work first.
+
+### Further out
+
+- **Walk back in time.** Start with today and go backwards, for me to 1993: old backup disks and archives, older formats and old file names.
+- **When a slide was actually used.** Today a deck's date comes from its file, labelled inferred. Confirmed use would come from calendars, sent mail, invoices and session transcripts.
+- **Slides with what was said.** Match session transcripts to the slides shown, to know what was said with each one.
+- **Speaker notes you can trust.** Flag notes copied from another slide or written by AI, and suggest repaired notes for new decks. Originals are never edited.
+- **Themes over time.** Follow a recurring idea across the years, even when it was told differently. For me: how big change comes from many small things, from the early internet through mobile and social media to AI.
+- **How a slide evolved.** A timeline of each slide with the kind of change: edited, restyled, new data, translated, or a fork.
+- **Smaller ideas.** A year filter, a statistics page, thumbnail sizes, arrow keys between slides, copying a slide as an image, previews of charts and SmartArt, an automatic "mixed" language guess, more date formats in file names, automated tests on generated decks, and a tool that carries decisions over if slide fingerprints ever change.
+
+### What stays the same
+
+- Every fact says how it is known: observed, derived, inferred or confirmed.
+- Your original files are never opened in an editor or changed, and online-only files are never downloaded without asking.
+- You decide. Other people's material is catalogued and flagged, never hidden or blocked.
+- It runs on your own Mac. Nothing leaves it unless you switch on a feature that says so.
 
 ## Why, and thanks
 
@@ -107,6 +161,6 @@ Joakim Jardenberg
 
 ## Credits and licence
 
-Slide Atlas's own code is released under the MIT License, see [LICENSE](LICENSE).
+Slide Atlas's own code is released under the MIT License, see [LICENSE](LICENSE). The screenshot `docs/decision-cards.webp` shows slides from the author's own talks and is not covered by the MIT License; the photo of Garry Kasparov in it belongs to its photographer.
 
 Files under `vendor/` keep their upstream licences. PowerPoint parsing and rendering come from [Slideflow](https://github.com/michaelseliger/slideflow)'s `slideflow-core` by Michael Seliger (MIT, `vendor/slideflow-core/LICENSE-slideflow-MIT`), with the local changes listed in [vendor/VENDORED.md](vendor/VENDORED.md). The bundled Carlito and Caladea fonts are under the SIL Open Font License 1.1 (`vendor/slideflow-core/assets/fonts/*/OFL.txt`), and the DejaVu Sans font used only by a unit test is under the DejaVu Fonts License, based on the Bitstream Vera licence (`vendor/slideflow-core/fixtures/fonts/LICENSE.md`).
