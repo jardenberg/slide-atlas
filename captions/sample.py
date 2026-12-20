@@ -72,6 +72,15 @@ for name, share, test in BUCKETS:
                     break
             if got >= want:
                 break
+if N == 0:  # every slide, your own decks first, newest first
+    picked = []
+    for r in sorted((r for r in rows if r["full"] and (DATA / r["full"]).exists()),
+                    key=lambda r: (not own(r), [-ord(ch) for ch in (r["last_date"] or "")])):
+        picked.append({"vid": r["vid"], "bucket": "all", "deck_sha": r["deck_sha"], "deck": r["deck"], "slide": r["idx"],
+                       "date": r["first_date"], "last_date": r["last_date"], "owner": m.owner.get(r["deck_sha"], ("unsure", ""))[0],
+                       "lang": lang.get(r["vid"]), "title": r["title"] or "", "body": r["body"] or "", "notes": r["notes"] or "",
+                       "alt": r["alt"] or "", "image": r["full"], "media": r["media_count"]})
+    N = len(picked)
 json.dump(picked[:N], sys.stdout, ensure_ascii=False, indent=1)
 print(file=sys.stderr)
 print(len(picked[:N]), "slides:", dict(collections.Counter(p["bucket"] for p in picked[:N])), file=sys.stderr)
