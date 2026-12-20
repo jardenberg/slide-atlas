@@ -34,7 +34,7 @@ import anthropic
 
 DATA = Path(os.environ.get("SLIDE_ATLAS_DATA", Path.home() / ".local/share/slide-atlas/data")).expanduser()
 OUT = DATA / "captions" / "captions.jsonl"
-PROMPT_VERSION = "p1"
+PROMPT_VERSION = "p2"   # p1: pilot of 20 December 2026; p2 adds the deck-name, counting and kind rules
 MODELS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5"}
 # US dollars per million tokens (input, output), standard API prices.
 PRICE = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-sonnet-5": (2.00, 10.00)}
@@ -44,7 +44,10 @@ NOTES_MAX = 2000
 
 SYSTEM = """You describe one slide from the presentation archive of Joakim Jardenberg ("JJ"), a Swedish keynote speaker, facilitator and AI adviser who has given talks since 1993, in Swedish and English. The descriptions make his slides findable by search and help him pick slides when he builds a new deck.
 
-Describe only what the picture and the slide's own text show. Speaker notes and the deck name are context: use them to understand the slide, but say what the slide itself shows.
+Describe only what the picture and the slide's own text show. Speaker notes are context: use them to understand the slide, but say what the slide itself shows.
+The deck name and date are only for your orientation. Never put a client, organisation, person or event into "names", "caption", "message" or "topics" because it appears in the deck name; use it only if it is also written on the slide, in its alt text or notes, or visible as a legible logo.
+Count people, rows and items carefully; if a number is uncertain, say "about". Name an object, food, vehicle or brand only when you can see it clearly; otherwise describe it ("a tray of yellow buns", "an electric truck").
+"kind" is what most of the slide is: "table" for rows and columns, "list" for bullets or steps, "photo" only when a photo is the main content.
 Do not identify people from their faces. Name a person only when the name is written on the slide or in its notes. A photo of a person whose name is not written is "a person" (with what can be seen: on stage, a portrait, a crowd).
 If something cannot be told from the slide, say so in "unclear" rather than guess.
 Write in English, plainly and briefly. Keep names, quotes and terms in their original language."""

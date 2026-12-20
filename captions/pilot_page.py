@@ -29,7 +29,7 @@ for line in (DATA / "captions" / "captions.jsonl").read_text(encoding="utf-8").s
         e = json.loads(line)
     except ValueError:
         continue
-    if e.get("vid") in want:
+    if e.get("vid") in want and e.get("prompt", "p1") == os.environ.get("CAPTION_PROMPT", "p1"):
         caps[e["vid"]][e["model"]] = e      # the newest line per model wins
 models = sorted({mo for d in caps.values() for mo in d})
 short = lambda mo: mo.replace("claude-", "").replace("-5-5", " 5.5")
@@ -63,7 +63,8 @@ for i, s in enumerate(sample, 1):
     j = judge.get(s["vid"])
     jv = ""
     if j:
-        jv = (f'<div class="judge"><b>AI judge</b> (inferred): prefers <b>{E(short(j.get("better", "")) if j.get("better") not in ("tie", None) else "neither (tie)")}</b>. '
+        ab = f' (in this note A = {E(short(j["A"]))}, B = {E(short(j["B"]))})' if j.get("A") else ""
+        jv = (f'<div class="judge"><b>AI judge</b>{ab} (inferred): prefers <b>{E(short(j.get("better", "")) if j.get("better") not in ("tie", None) else "neither (tie)")}</b>. '
               f'{E(j.get("why", ""))}' + "".join(f'<div class="flag">{E(short(k))}: {E(v)}</div>' for k, v in (j.get("errors") or {}).items() if v) + "</div>")
     text = (s["title"] + " " + s["body"]).strip()
     img = f"img/{i:02d}-{s['vid'][:12]}.jpg"
