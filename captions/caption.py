@@ -45,6 +45,7 @@ OUT = DATA / "captions" / "captions.jsonl"
 STATE = DATA / "captions" / "batches.jsonl"
 BATCH_FACTOR = 0.5            # the Batch API bills half the standard price
 PROMPT_VERSION = "p2"   # p1: pilot of 20 December 2026; p2 adds the deck-name, counting and kind rules
+NO_DECK = False         # --no-deck: the deck name is withheld; recorded as prompt "p2n" (p2, no deck name)
 MODELS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5"}
 # US dollars per million tokens (input, output), standard API prices.
 PRICE = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-sonnet-5": (2.00, 10.00)}
@@ -83,7 +84,7 @@ SCHEMA = {
 def content(s: dict) -> list:
     img = base64.standard_b64encode((DATA / s["image"]).read_bytes()).decode()
     notes = s["notes"] if len(s["notes"]) <= NOTES_MAX else s["notes"][:NOTES_MAX] + " [cut]"
-    text = (f"Deck: {s['deck']}\nDate: {s['date'] or 'unknown'}\nSlide number: {s['slide']}\n"
+    text = (f"Deck: {'(not given)' if NO_DECK else s['deck']}\nDate: {s['date'] or 'unknown'}\nSlide number: {s['slide']}\n"
             f"Slide title: {s['title'] or '(none)'}\nSlide text: {s['body'] or '(none)'}\n"
             f"Alt text: {s['alt'] or '(none)'}\nSpeaker notes: {notes or '(none)'}")
     return [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": img}},
@@ -180,7 +181,12 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=1200, help="batch: most output per slide (the pilot's longest was 604)")
     ap.add_argument("--chunk-mb", type=float, default=100, help="batch: request size per batch (the API's limit is 256 MB)")
     ap.add_argument("--poll", type=int, default=60, help="batch: seconds between checks")
+    ap.add_argument("--no-deck", action="store_true",
+                    help="withhold the deck name (for slides where a name seems to come from it); prompt becomes p2n")
     a = ap.parse_args()
+    if a.no_deck:
+        global PROMPT_VERSION, NO_DECK
+        PROMPT_VERSION, NO_DECK = PROMPT_VERSION + "n", True
     sample = json.load(open(a.sample, encoding="utf-8"))
     if a.limit:
         sample = sample[:a.limit]
