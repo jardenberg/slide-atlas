@@ -1,0 +1,22 @@
+/target/
+__pycache__/
+*.pyc
+.DS_Store
+/local.env
+# Never commit deck content or archive data.
+/data/
+cas/
+extract/
+renders/
+runs/
+backups/
+/~/
+db/
+atlas.building*
+*.pptx
+*.ppsx
+*.ppt
+*.key
+*.sqlite
+*.sqlite-*
+decisions*.jsonl

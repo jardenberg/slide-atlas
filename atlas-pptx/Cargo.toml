@@ -1,0 +1,23 @@
+[package]
+name = "atlas-pptx"
+description = "Slide Atlas extractor: per-slide text, notes, metadata, charts, SmartArt, media and renders from .pptx, built on vendored slideflow-core"
+version = "0.2.0"
+edition.workspace = true
+license = "MIT"
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+slideflow-core = { path = "../vendor/slideflow-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+clap = { workspace = true }
+rayon = { workspace = true }
+roxmltree = { workspace = true }
+sha2 = { workspace = true }
+image = { workspace = true }
+usvg = { workspace = true }
+resvg = { workspace = true }
+tiny-skia = { workspace = true }
+fontdb = { workspace = true }
+ttf-parser = "0.25"
