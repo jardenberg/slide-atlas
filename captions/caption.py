@@ -18,7 +18,9 @@ Sign-in: `ant auth login` (or ANTHROPIC_API_KEY). What is sent per slide: the
 at 2,000 characters), the deck name and date. Nothing else.
 
 Results are appended to data/captions/captions.jsonl, one line per slide and
-model, never rewritten. A slide already captioned by the same model with the
+model, never rewritten. Which caption to show for a slide: Sonnet 5.5 with
+prompt p2n (deck name withheld) where there is one, otherwise p2. p2n exists for
+the 842 slides whose p2 caption named something found only in the deck name. A slide already captioned by the same model with the
 same prompt version is skipped, so a rerun costs nothing. Every caption is
 inferred by AI; the owner decides what to keep.
 
