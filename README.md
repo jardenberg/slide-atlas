@@ -4,7 +4,7 @@ A local, searchable archive of every slide you have presented. Slide Atlas finds
 
 It runs only on your Mac. Nothing is uploaded, and your original files are never changed.
 
-**Status: a first MVP (0.4).** Built to explore the idea and get an early version out; it works, but expect rough edges. See [Status and roadmap](#status-and-roadmap).
+**Status: a first MVP (0.5).** Built to explore the idea and get an early version out; it works, but expect rough edges. See [Status and roadmap](#status-and-roadmap).
 
 ![A decision card in Slide Atlas: fifteen looks of one slide, with the evidence and what yes and no mean](docs/decision-cards.webp)
 
@@ -17,6 +17,7 @@ It runs only on your Mac. Nothing is uploaded, and your original files are never
 - **Search in a blink.** Word and word-part search that keeps å, ä, ö and other letters apart, limited to slide text, titles or speaker notes if you like, with a language filter.
 - **Slide and deck pages.** Where a slide appears, first and last seen, identical-looking copies, the same words in another design, and similar layouts. Press `F` to show a slide full screen.
 - **Families, decided by you.** Slide Atlas suggests which versions are one slide (the same words, an edited version, or the same slide in another language). You confirm or reject each suggestion on a decision card at `/review`, with the evidence and the effect of each answer shown.
+- **Your decks first.** Search shows slides from your own decks by default; one tick adds everyone else's. Whose deck it is comes from an estimate (author fields, your name on the slides, slides shared with your decks), and cards ask you about the unclear ones.
 - **Language.** Each slide's language is guessed from its words and can be corrected.
 
 ### Labels
@@ -63,7 +64,7 @@ All settings are optional. Put them in `local.env` next to the scripts (copy `lo
 | Setting | Default | What it does |
 |---|---|---|
 | `SLIDE_ATLAS_DATA` | `~/.local/share/slide-atlas/data` | Data folder: deck store, previews, database and your decisions. A relative path is taken from the app folder. |
-| `SLIDE_ATLAS_OWNER` | the words of your Mac account's full name | Name parts, separated by commas or spaces, that mark a deck as yours. One part as a whole word in the deck's author or last-editor field is enough (case ignored); with two or more parts, all of them inside one word also count, like the account name `adalovelace`. A common surname therefore also marks colleagues' decks, so list only distinctive parts. Other decks are labelled "possibly someone else's" (inferred). |
+| `SLIDE_ATLAS_OWNER` | the words of your Mac account's full name | Name parts, separated by commas or spaces, that mark a deck as yours. One part as a whole word in the deck's author or last-editor field is enough (case ignored); with two or more parts, all of them inside one word also count, like the account name `adalovelace`. A common surname therefore also marks colleagues' decks, so list only distinctive parts. Used, with your name on the slides and in file names, to estimate whose deck each one is (inferred); Review asks about unclear decks. |
 | `SLIDE_ATLAS_TITLE` | `Slide Atlas` | Name in the header. |
 | `SLIDE_ATLAS_ROOTS` | everything Spotlight knows, plus Desktop, Documents, Downloads | Look for decks only in these folders, separated by `:`. |
 | `SLIDE_ATLAS_EXCLUDE` | none | Folders to skip, separated by `:`. The data folder and the app folder are always skipped. |
@@ -109,12 +110,13 @@ The working rule so far: get a version working, use it for real, then fix in bat
 - **0.2.0 and 0.2.1** Every PowerPoint deck already downloaded, whatever its date. Search limited to slide text, titles or speaker notes, after the first real test.
 - **0.3.0** Decision cards: the atlas suggests which slides are versions of one slide, and you decide. A language guess for each slide, and links between a slide and its translation.
 - **0.4.0** Your names and folders moved into settings, so anyone with a Mac can run it. First public release.
+- **0.5.0** Your own decks told apart from everyone else's: search shows yours by default, and cards ask about the unclear ones.
 
 Details in [CHANGELOG.md](CHANGELOG.md).
 
 ### Next: real use
 
-I am using it for my own work: finding slides, reviewing the decision cards, and starting a client deck from it. What gets in the way is fixed in batches in 0.4.x. Questions the use should answer: what "the same slide" really means in practice (the same words in another design, edited wording, or just the layout), how to collect slides while searching, and whether the dates and the found decks match what I remember.
+I am using it for my own work: finding slides, reviewing the decision cards, and starting a client deck from it. What gets in the way is fixed in batches. Questions the use should answer: what "the same slide" really means in practice (the same words in another design, edited wording, or just the layout), how to collect slides while searching, and whether the dates and the found decks match what I remember.
 
 ### Candidates for the next releases
 

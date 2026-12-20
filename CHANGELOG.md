@@ -2,8 +2,15 @@
 
 All notable changes to Slide Atlas. Newest first. Versions follow semantic versioning; 0.x is an early beta: it works, but expect changes.
 
-## Unreleased
+## 0.5.0 — 2026-12-20
 
+Your own decks, told apart from everyone else's.
+
+- Search shows only slides from your own decks by default. Untick "only slides from your own decks" to include everyone else's; a note says how many decks are left out and how many are still to review.
+- Whose deck is it: an estimate for every deck (inferred), from the author and last-editor fields, your name on the slides, slides shared with decks you made, and your name or initials in the file name. Decks with no author recorded no longer count as someone else's by default when the other signs point to you.
+- "Is this your deck?" cards in Review for the unclear decks: Y mine, N someone else's, M mixed, with the estimate and its reasons, the author fields, the file path and a strip of slides. One answer can also cover other versions of the file with the same name. Probably-yours decks come first.
+- Each deck page says whose deck it is and how that is known, with buttons to set or change it. The deck list, slide pages and slide cards use the same answer.
+- Decision file: a new `owner` operation (format still version 1; older app versions skip these lines). See docs/DECISIONS.md.
 - README: a status and roadmap section (this is a first MVP; what is next and what is being considered), and a screenshot of a decision card.
 
 ## 0.4.0 — 2026-12-20

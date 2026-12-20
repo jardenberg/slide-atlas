@@ -21,7 +21,8 @@ import unicodedata
 from pathlib import Path
 
 FORMAT = 1
-OPS = {"rule", "family", "different", "prefer", "undo", "lang"}
+OPS = {"rule", "family", "different", "prefer", "undo", "lang", "owner"}
+OWNER = {"mine": "yours", "others": "someone else’s", "mixed": "mixed: yours and someone else’s"}
 LANGS = {"sv": "Swedish", "en": "English", "da": "Danish", "no": "Norwegian", "de": "German", "fi": "Finnish",
          "fr": "French", "es": "Spanish", "nl": "Dutch", "mixed": "Mixed", "other": "Other", "none": "No language"}
 FAM_RE = re.compile(r"^f[0-9a-f]{8}$")
@@ -48,6 +49,7 @@ class State:
         self.preferred: dict[str, str] = {}
         self.confirmed_at: dict[str, str] = {}
         self.lang: dict[str, str] = {}
+        self.owner: dict[str, str] = {}     # deck sha -> mine / others / mixed
         self.stamp = None
 
 
@@ -115,6 +117,9 @@ def load(path: Path) -> State:
         elif op == "lang":
             for v in e.get("in", []):
                 s.lang[v] = e.get("lang")
+        elif op == "owner":
+            for d in e.get("decks", []):
+                s.owner[d] = e.get("value")
     _cache[key] = s
     return s
 
@@ -142,7 +147,7 @@ def make_event(body: dict, state: State, conn: sqlite3.Connection, app: str) -> 
     version named, where it was found (deck hash and slide number)."""
     e = {"v": FORMAT, "id": secrets.token_hex(6), "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
          "op": body["op"]}
-    for k in ("name", "value", "fam", "in", "out", "go", "groups", "vid", "ref", "src", "basis", "lang"):
+    for k in ("name", "value", "fam", "in", "out", "go", "groups", "vid", "ref", "src", "basis", "lang", "decks", "names"):
         if k in body:
             e[k] = body[k]
     if e["op"] == "family" and not e.get("fam"):
@@ -201,6 +206,13 @@ def validate(body, state: State, conn: sqlite3.Connection) -> str | None:
     elif op == "lang":
         if body.get("lang") not in LANGS or not body.get("in"):
             return "unknown language"
+    elif op == "owner":
+        decks = body.get("decks")
+        if body.get("value") not in OWNER or not (isinstance(decks, list) and decks and all(isinstance(d, str) and VID_RE.match(d) for d in decks)):
+            return "unknown deck or answer"
+        marks = ",".join("?" * len(decks))
+        if conn.execute(f"SELECT count(*) FROM decks WHERE sha IN ({marks})", decks).fetchone()[0] != len(set(decks)):
+            return "some decks are not in this build"
     elif op == "undo":
         ref = state.by_id.get(body.get("ref"))
         if not ref or ref["op"] == "undo" or ref["id"] in state.undone:
@@ -255,6 +267,7 @@ class Index:
             self.lang = {r[0]: (r[1], r[2], r[3]) for r in q("SELECT vid, lang, how, basis FROM lang")}
         meta = dict(q("SELECT key, value FROM meta"))
         self.meta = meta
+        self.guess = estimate_owners(conn, self.look_of)
 
     def title(self, vid: str) -> str:
         d = self.v[vid]
@@ -279,6 +292,85 @@ def index(conn: sqlite3.Connection, db_path: Path) -> Index:
 
 
 # ---------------------------------------------------------------------------
+# Whose deck is it? (an estimate; the owner decides)
+# ---------------------------------------------------------------------------
+
+NOT_A_PERSON = {"pptxgenjs", "python-pptx", "microsoft office user", "office user", "user", "admin", "administrator",
+                "author", "unknown", "apache poi", "aspose", "powerpoint"}
+
+
+def owner_match(text: str | None, names) -> bool:
+    """The rule build_db uses: one owner name as a whole word, or (with two or
+    more names) all of them inside one word, such as "adalovelace"."""
+    t = unicodedata.normalize("NFC", text or "").lower()
+    words = set(TOK.findall(t))
+    squashed = "".join(TOK.findall(t))
+    return bool(names) and (any(n in words for n in names) or (len(names) >= 2 and all(n in squashed for n in names)))
+
+
+def who(field: str | None, names) -> str:
+    """'you', 'other' or '' (blank or an app's placeholder name)."""
+    f = (field or "").strip()
+    if not f or f.lower() in NOT_A_PERSON:
+        return ""
+    return "you" if owner_match(f, names) else "other"
+
+
+def estimate_owners(conn: sqlite3.Connection, look_of: dict) -> dict:
+    """For every deck: {'guess': mine | others | unsure, 'why': [reasons], 'ask': bool}.
+
+    From the file's author and last-editor fields, the owner's name on the
+    slides, slides shared with decks the owner made, and the owner's name or
+    initials in the file name. Inferred; review cards ask about unclear decks."""
+    import settings
+    names = settings.owner_names()
+    initials = "".join(n[0] for n in names) if len(names) >= 2 else ""
+    decks = conn.execute("SELECT sha, name, creator, last_modified_by, slide_count FROM decks").fetchall()
+    meta = {}
+    for sha, name, cr, ed, n in decks:
+        meta[sha] = (who(cr, names), who(ed, names))
+    by_meta = {sha for sha, (c, e) in meta.items() if c == "you" or (c == "" and e == "you")}
+    own_looks, slides = set(), collections.defaultdict(list)
+    for sha, vid, title, body, footer in conn.execute("SELECT deck_sha, content_hash, title, body, footer FROM slides"):
+        text = " ".join(filter(None, (title, body, footer)))
+        slides[sha].append((look_of.get(vid, vid), text))
+        if sha in by_meta and text_words(title) | text_words(body):
+            own_looks.add(look_of.get(vid, vid))
+    out = {}
+    for sha, name, cr, ed, n in decks:
+        c, e = meta[sha]
+        ss = slides.get(sha, [])
+        named = sum(1 for _, t in ss if owner_match(t, names))
+        shared = 0 if sha in by_meta else sum(1 for lk, t in ss if lk in own_looks and t.strip())
+        file_words = set(TOK.findall(unicodedata.normalize("NFC", name or "").lower()))
+        in_name = (initials and initials in file_words) or owner_match(name, names)
+        why, signals = [], []
+        if named:
+            signals.append(f"your name is on {named} of {len(ss)} slides")
+        if shared:
+            signals.append(f"{shared} of {len(ss)} slides also appear in decks you made")
+        if in_name:
+            signals.append("the file name has your name or initials")
+        if c == "you":
+            out[sha] = {"guess": "mine", "why": ["you are the author"], "ask": False}
+            continue
+        if c == "" and e == "you":
+            out[sha] = {"guess": "mine", "why": ["you saved it last; no author is recorded"], "ask": False}
+            continue
+        if c == "other" and e == "you":
+            why = [f"{cr.strip()} is the author and you saved it last"] + signals
+            out[sha] = {"guess": "mine" if signals else "unsure", "why": why, "ask": True}
+        elif c == "" and e == "":
+            why = ["no author or last editor is recorded"] + (signals or ["nothing else points to you"])
+            out[sha] = {"guess": "mine" if signals else "unsure", "why": why, "ask": True}
+        else:
+            people = ", ".join(dict.fromkeys(x.strip() for x in (cr, ed) if x and who(x, names) == "other"))
+            why = [f"author or last editor: {people}"] + signals
+            out[sha] = {"guess": "others", "why": why, "ask": bool(named or shared)}
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Decisions applied to the build
 # ---------------------------------------------------------------------------
 
@@ -293,6 +385,14 @@ class Model:
         decided = set(state.fam_of) | {v for m in state.excluded.values() for v in m} | set(state.apart)
         self.missing = sum(1 for v in decided if v not in idx.v)
         self.twins = state.rules.get("twins")
+        # Whose deck: your answer (confirmed), else the estimate (inferred).
+        self.owner = {}
+        for sha in idx.decks:
+            if state.owner.get(sha) in OWNER:
+                self.owner[sha] = (state.owner[sha], "confirmed")
+            else:
+                self.owner[sha] = (idx.guess.get(sha, {}).get("guess", "unsure"), "inferred")
+        self.own_decks = {sha for sha, (v, _) in self.owner.items() if v in ("mine", "mixed")}
         # Identical-looking copies the owner said are not the same slide: the
         # set no longer counts as one slide, whatever the rule says.
         self.split = set()
@@ -400,6 +500,14 @@ class Model:
         return False
 
     # -- review queue ----------------------------------------------------------
+
+    def owner_cards(self) -> list[str]:
+        """Decks to ask about: unclear estimates you have not answered.
+        Probably yours first (quick yeses), then unsure, then probably not; newest first."""
+        ask = [sha for sha, g in self.i.guess.items() if g["ask"] and sha not in self.s.owner]
+        rank = {"mine": 0, "unsure": 1, "others": 2}
+        ask.sort(key=lambda sha: (self.i.decks[sha]["date"] or ""), reverse=True)
+        return sorted(ask, key=lambda sha: rank[self.i.guess[sha]["guess"]])
 
     def open_cards(self) -> list[dict]:
         cards = []

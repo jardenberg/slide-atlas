@@ -36,7 +36,6 @@ MAX_TOKENS = 24
 QUERY_SECONDS = 3.0
 # Kept out of f-string expressions so the file also runs on Python 3.9-3.11.
 PLANNED = ' <span class="warn small">planned</span>'
-OTHERS_MARK = ' <span class="muted small">· possibly someone else’s</span>'
 
 LABEL_HELP = {
     "observed": "Read directly from the file or the file system.",
@@ -81,6 +80,12 @@ def conn() -> sqlite3.Connection:
 
 def flag(qs, name: str) -> bool:
     return qs.get(name, [""])[0].lower() in ("1", "on", "true", "yes")
+
+
+def mine_flag(qs) -> bool:
+    """Only your own decks: on unless the request says otherwise (mine=0)."""
+    v = qs.get("mine")
+    return True if v is None else any(x.lower() in ("1", "on", "true", "yes") for x in v)
 
 
 CSS = """
@@ -243,7 +248,10 @@ def search(c, q: str, hidden: bool, mine: bool, scope: str = "all", limit: int =
     if not hidden:
         where.append("v.all_hidden = 0")
     if mine:
-        where.append("v.others_only = 0")
+        m = model(c)
+        if len(m.own_decks) < len(m.i.decks):   # deck shas are hex, safe to inline
+            keep = ",".join(f"'{x}'" for x in sorted(m.own_decks)) or "''"
+            where.append(f"v.vid IN (SELECT content_hash FROM slides WHERE deck_sha IN ({keep}))")
     if lang and c.execute("SELECT 1 FROM sqlite_master WHERE name = 'lang'").fetchone():
         cond_l = lang_cond(model(c), lang)
         if cond_l:
@@ -409,11 +417,21 @@ def results_html(res: dict) -> str:
     return head + "".join(card(r) for r in res["results"])
 
 
+def mine_note(c) -> str:
+    m = model(c)
+    out = len(m.i.decks) - len(m.own_decks)
+    ask = len(m.owner_cards())
+    if not out:
+        return ""
+    return (f'<span class="small muted">(leaves out {plural(out, "deck")}: someone else’s, or unclear'
+            + (f'; <a href="/review">{ask} to review</a>' if ask else '') + ")</span>")
+
+
 def home(c, qs) -> bytes:
     q = qs.get("q", [""])[0]
     meta = dict(c.execute("SELECT key, value FROM meta").fetchall())
     lg = lang_of_qs(qs)
-    res = search(c, q, flag(qs, "hidden"), flag(qs, "mine"), scope_of(qs), every=flag(qs, "all"), lang=lg)
+    res = search(c, q, flag(qs, "hidden"), mine_flag(qs), scope_of(qs), every=flag(qs, "all"), lang=lg)
     sc = scope_of(qs)
     counts = json.loads(meta.get("lang_counts") or "{}")
     langs = [("", "any")] + [(k, f"{D.LANGS.get(k, 'unknown')} ({n})") for k, n in counts.items() if n]
@@ -425,7 +443,7 @@ def home(c, qs) -> bytes:
 <form action="/" autocomplete="off"><input class="search" id="q" name="q" value="{E(q)}" placeholder="Find a slide…  (press / to focus)" autofocus>
 <div class="opts" id="scope">Search in: {scopes}</div>
 <div class="opts" id="langs">Language {lab('inferred')}: {langs_html}</div>
-<div class="opts"><label><input type="checkbox" name="mine" value="1" id="mine" {"checked" if flag(qs, "mine") else ""}> only slides from decks you created or last saved</label>
+<div class="opts"><label><input type="hidden" name="mine" value="0"><input type="checkbox" name="mine" value="1" id="mine" {"checked" if mine_flag(qs) else ""}> only slides from your own decks</label> {mine_note(c)}
 <label><input type="checkbox" name="hidden" value="1" id="hidden" {"checked" if flag(qs, "hidden") else ""}> include slides hidden everywhere</label>
 <label><input type="checkbox" name="all" value="1" id="all" {"checked" if flag(qs, "all") else ""}> show every copy</label></div></form>
 <p class="stats">{plural(int(meta.get('decks') or 0), 'deck')} · {plural(int(meta.get('versions') or 0), 'unique slide')} {lab('derived')} · {plural(int(meta.get('slide_instances') or 0), 'appearance')} · built {E(meta.get('built',''))}.
@@ -433,7 +451,7 @@ Dates on cards are the earliest and latest deck dates {lab('inferred')}.</p>
 <div class="grid" id="res">{results_html(res)}</div>
 <script>
 const q=document.getElementById('q'),res=document.getElementById('res');let t,seq=0;
-function run(){{const p=new URLSearchParams({{q:q.value}});const sc=document.querySelector('#scope input:checked');if(sc&&sc.value!=='all')p.set('in',sc.value);if(document.getElementById('mine').checked)p.set('mine','1');
+function run(){{const p=new URLSearchParams({{q:q.value}});const sc=document.querySelector('#scope input:checked');if(sc&&sc.value!=='all')p.set('in',sc.value);p.set('mine',document.getElementById('mine').checked?'1':'0');
 const lg=document.querySelector('#langs input:checked');if(lg&&lg.value)p.set('lang',lg.value);
 if(document.getElementById('hidden').checked)p.set('hidden','1');if(document.getElementById('all').checked)p.set('all','1');history.replaceState(null,'','/?'+p);
 const my=++seq;fetch('/api/search?'+p).then(r=>r.ok?r.text():Promise.reject(r.status))
@@ -559,7 +577,7 @@ def version_page(c, vid: str) -> bytes | None:
         chart_html += f'<div class="pre"><b>{E(ch.get("title") or "Chart")}</b> {E(", ".join(ch.get("types", [])))}{ser}</div>'
     approx = preview_notes(json.loads(rep["dropped"] or "[]"))
     alt = rep["alt"]
-    others = all(not i["author_is_owner"] for i in inst)
+    others = not any(i["deck_sha"] in m.own_decks for i in inst)
     body = f"""
 <div class="two"><div>
 <img class="big" id="big" src="{R(rep['full'])}" alt="">
@@ -572,7 +590,7 @@ def version_page(c, vid: str) -> bytes | None:
 <div class="small muted">Earliest and latest of the dates of the decks it appears in. A deck's date comes from its file name, else its last save, else a date stamped inside the file. The basis for each deck is in the table below.</div>{future_note(v['last_date'])}</div>
 {lang_html}
 {family_box(m, vid)}
-{'<div class="warn">Possibly someone else’s material ' + lab('inferred') + '<div class="small muted">No deck containing it lists you as author or last editor.</div></div>' if others else ''}
+{'<div class="warn">Possibly someone else’s material ' + lab('inferred') + '<div class="small muted">None of the decks it appears in is yours, by your answer or the estimate. Each deck page says why.</div></div>' if others else ''}
 <h2>Text on the slide {lab('observed')}</h2><div class="pre">{E((rep['title'] or '') + (chr(10) if rep['title'] else '') + (rep['body'] or '')) or '(none)'}</div>
 {f'<h2>Footer, date and slide number {lab("observed")}</h2><div class="pre small">{E(chr(10).join(footers))}</div>' if footers else ''}
 <h2>Speaker notes {lab('observed')}</h2><p class="small muted">As stored in the file. Accuracy not checked: notes may have been copied from other slides or generated.</p>{notes_html}
@@ -617,7 +635,7 @@ def review_count() -> int | None:
     try:
         with contextlib.closing(conn()) as c:
             m = model(c)
-            return len(m.open_cards()) + rule_open(m)
+            return len(m.open_cards()) + rule_open(m) + len(m.owner_cards())
     except Exception:
         return None
 
@@ -669,6 +687,11 @@ def describe(e: dict | None, m) -> str:
         return f"Different slides: {plural(len(g), 'group')} kept apart ({name(g[0])} and others)"
     if op == "prefer":
         return f"Go-to look set to {name([e.get('vid')])}"
+    if op == "owner":
+        ds = e.get("decks") or []
+        nm = (e.get("names") or {}).get(ds[0]) if ds else None
+        nm = nm or (m.i.decks.get(ds[0], {}).get("name") if ds else None) or "a deck"
+        return f"Deck “{nm[:60]}”: {D.OWNER.get(e.get('value'), e.get('value'))}"
     if op == "undo":
         return "Undo of: " + describe(m.s.by_id.get(e.get("ref")), m)
     return str(op)
@@ -750,6 +773,15 @@ def expand(body: dict, m) -> tuple[dict | None, str | None]:
         return {"op": "undo", "ref": ref}, None
     if op == "rule":
         return {k: body[k] for k in ("op", "name", "value") if k in body}, None
+    if op == "owner":
+        sha, value = body.get("deck"), body.get("value")
+        if not (isinstance(sha, str) and sha in m.i.decks):
+            return None, "unknown deck"
+        g = m.i.guess.get(sha, {})
+        also = body.get("also") or []
+        decks = [sha] + [x for x in also if isinstance(x, str) and x in m.i.decks and x != sha][:50]
+        return {"op": "owner", "decks": decks, "value": value, "names": {x: m.i.decks[x]["name"] for x in decks},
+                "basis": {"from": body.get("from") or "deck page", "guess": g.get("guess"), "why": g.get("why")}}, None
     if op == "lang":
         v, code = body.get("vid"), body.get("lang")
         if not (isinstance(v, str) and v in m.i.v):
@@ -841,7 +873,7 @@ def family_card(m, card: dict, total: int, skip: list[str]) -> str:
         xl, xlab, _ = m.lang(x["face"])
         if xl:
             what += f' · {E(D.LANGS.get(xl, xl))} {lab(xlab)}'
-        own = any(m.i.decks.get(s, {}).get("own") for s in sp["decks"])
+        own = bool(sp["decks"] & m.own_decks)
         rl = m.lang(ref["face"])[0]
         if x is ref:
             diff = '<div class="small muted">The newest look.</div>'
@@ -889,6 +921,68 @@ def family_card(m, card: dict, total: int, skip: list[str]) -> str:
 {REVIEW_JS % (card['sid'], json.dumps(skip))}"""
 
 
+OWNER_JS = """<script>
+const DECK=%s,SKIP=%s,ALSO=%s;let ready=false;setTimeout(()=>ready=true,150);
+function to(extra){location.href='/review?'+new URLSearchParams(Object.assign({skip:SKIP.join(',')},extra))}
+function send(b){ready=false;act(b).then(j=>to({done:j.id})).catch(()=>ready=true)}
+function answer(v){const a=document.getElementById('also');send({op:'owner',deck:DECK,value:v,from:'card',also:a&&a.checked?ALSO:[]})}
+function skip(){ready=false;to({skip:SKIP.filter(s=>s!=='d'+DECK).concat(['d'+DECK]).join(',')})}
+function undo(){send({op:'undo',ref:'last'})}
+for(const[id,f]of[['yes',()=>answer('mine')],['no',()=>answer('others')],['mixed',()=>answer('mixed')],['skip',skip],['undo',undo]]){const b=document.getElementById(id);if(b)b.onclick=f}
+document.addEventListener('keydown',e=>{if(!ready||e.metaKey||e.ctrlKey||e.altKey||e.target.matches('input,textarea'))return;
+const k=e.key.toLowerCase();if(k==='y')answer('mine');else if(k==='n')answer('others');else if(k==='m')answer('mixed');
+else if(k==='s')skip();else if(k==='u')undo();else if(k==='o')window.open('/d/'+DECK);
+else if(k==='?'){document.getElementById('keys').classList.toggle('warn')}});
+</script>"""
+
+
+def owner_card(c, m, sha: str, total: int, skip: list[str]) -> str:
+    d = c.execute("SELECT * FROM decks WHERE sha = ?", (sha,)).fetchone()
+    g = m.i.guess[sha]
+    files = [r[0] for r in c.execute("SELECT path FROM deck_files WHERE sha = ? ORDER BY path", (sha,))]
+    slides = c.execute("SELECT idx, thumb, hidden FROM slides WHERE deck_sha = ? ORDER BY idx", (sha,)).fetchall()
+    step = max(1, len(slides) // 12)
+    shown = slides[::step][:12]
+    tiles = "".join(f'<a class="card{" hid" if x["hidden"] else ""}" href="/d/{E(sha)}#s{x["idx"]}" target="_blank">'
+                    f'<img loading="lazy" src="{R(x["thumb"])}" alt=""><div class="m">{x["idx"]}</div></a>' for x in shown)
+    same = [x for x in m.owner_cards() if x != sha and (m.i.decks[x]["name"] or "").lower() == (d["name"] or "").lower()]
+    also = (f'<div><label><input type="checkbox" id="also" checked> also for {plural(len(same), "other deck")} with the same name '
+            f'(another version of the file)</label></div>') if same else ""
+    guess = {"mine": "probably yours", "others": "probably someone else’s", "unsure": "unclear"}[g["guess"]]
+    paths = "".join(f'<div class="small" style="word-break:break-all">{E(f)}</div>' for f in files[:3])
+    more = f'<div class="small muted">and {plural(len(files) - 3, "more copy", "more copies")}</div>' if len(files) > 3 else ""
+    return f"""<h1>Is this your deck?</h1>
+<p class="muted">{plural(total, "card")} to review · deck {len(m.owner_cards()) and m.owner_cards().index(sha) + 1} of {len(m.owner_cards())} to place</p>
+<h2 style="margin-top:0"><a href="/d/{E(sha)}" target="_blank">{E(d["name"])}</a></h2>
+<div class="facts small">
+<div>{E(d["best_date"] or "no date")} {lab("inferred")} · {plural(d["slide_count"] or 0, "slide")} {lab("observed")}{(" · company field: " + E(d["company"])) if d["company"] else ""}</div>
+<div>Author: <b>{E(d["creator"] or "none recorded")}</b> · last saved by: <b>{E(d["last_modified_by"] or "none recorded")}</b> {lab("observed")}</div>
+<div><b>Estimate:</b> {guess} {lab("inferred")}, because {E("; ".join(g["why"]))}.</div>
+<div><b>Yes:</b> it counts as your deck {lab("confirmed")}; search shows its slides with “only slides from your own decks” ticked.</div>
+<div><b>No:</b> someone else’s; with the box ticked, search leaves out slides found only in decks like this. Nothing is deleted.</div>
+<div><b>Mixed:</b> yours and someone else’s slides together; it counts as yours in search and is marked mixed.</div>
+{paths}{more}{also}</div>
+<div class="deckgrid" style="margin:14px 0;grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">{tiles}</div>
+<div><button class="btn" id="yes">Y · Mine</button><button class="btn" id="no">N · Someone else’s</button><button class="btn" id="mixed">M · Mixed</button>
+<button class="btn" id="skip">S · Skip for now</button><button class="btn" id="undo">U · Undo last</button> <a href="/review/history">History</a></div>
+<div class="keys" id="keys">Keys: Y mine · N someone else’s · M mixed · S skip · U undo your last decision · O open the whole deck · ? highlight this line</div>
+{OWNER_JS % (json.dumps(sha), json.dumps(skip), json.dumps(same))}"""
+
+
+def owner_box(m, sha: str) -> str:
+    """Whose deck, with buttons to say so, for the deck page."""
+    v, how = m.owner[sha]
+    g = m.i.guess.get(sha, {})
+    said = {"mine": "Your deck", "others": "Someone else’s deck", "mixed": "Mixed: yours and someone else’s",
+            "unsure": "Unclear whose deck this is"}[v]
+    why = (f'<div class="small muted">Estimate: {E("; ".join(g.get("why") or []))}.</div>' if how == "inferred"
+           else f'<div class="small muted">You said so. The estimate was: {E("; ".join(g.get("why") or []))}.</div>')
+    btns = "".join(f'<button class="btn mini" {act_attr({"op": "owner", "deck": sha, "value": k})}>{E(t)}</button> '
+                   for k, t in (("mine", "Mine"), ("others", "Someone else’s"), ("mixed", "Mixed")) if not (how == "confirmed" and k == v))
+    cls = "" if v in ("mine", "mixed") else ' class="warn"'
+    return f'<div{cls}><b>{said}</b> {lab(how)}{why}{btns}</div>'
+
+
 def rule_card(m, total: int, skip: list[str]) -> str:
     meta = m.i.meta
     pairs = ""
@@ -911,10 +1005,11 @@ so the two ends of a set can differ a little more: usually a re-save, a nudged b
 
 def review_page(c, qs) -> bytes:
     m = model(c)
-    skip = [x for x in qs.get("skip", [""])[0].split(",") if re.fullmatch(r"rule|\d{1,6}", x)][:1000]
+    skip = [x for x in qs.get("skip", [""])[0].split(",") if re.fullmatch(r"rule|\d{1,6}|d[0-9a-f]{64}", x)][:1000]
     toast = toast_for(m, qs)
     cards = m.open_cards()
-    total = len(cards) + rule_open(m)
+    decks = m.owner_cards()
+    total = len(cards) + rule_open(m) + len(decks)
     want = qs.get("sid", [""])[0]
     if want:
         card = next((x for x in cards if str(x["sid"]) == want), None)
@@ -925,6 +1020,9 @@ def review_page(c, qs) -> bytes:
     order += sorted((x for x in cards if str(x["sid"]) in skip), key=lambda x: skip.index(str(x["sid"])))
     if rule_open(m) and ("rule" not in skip or not order):
         return page("Review", toast + rule_card(m, total, skip))
+    d_order = [x for x in decks if "d" + x not in skip]
+    if d_order:
+        return page("Review", toast + owner_card(c, m, d_order[0], total, skip))
     if not order:
         return page("Review", toast + '<h1>Review</h1><p>Nothing left to review in this build. New suggestions appear '
                     'after a rebuild when new decks arrive.</p><p><a href="/review/history">History of your decisions</a></p>')
@@ -986,6 +1084,7 @@ def decisions_section(m) -> str:
 <div>Identical-looking copies count as one slide: <b>{rule}</b>
 <button class="btn mini" {act_attr({"op": "rule", "name": "twins", "value": True})}>Yes</button>
 <button class="btn mini" {act_attr({"op": "rule", "name": "twins", "value": False})}>No</button></div>
+<div>Decks: {plural(sum(1 for v in m.s.owner.values() if v in D.OWNER), 'deck')} placed by you; {plural(len(m.own_decks), 'deck')} count as yours; {len(m.owner_cards())} still to review.</div>
 <div>Suggestions in this build: {E(m.i.meta.get('suggestions', '0'))} {lab('inferred')}; {len(m.open_cards())} still open. <a href="/review">Review</a> · <a href="/review/history">History and undo</a></div>
 {gone}{bad}
 <div class="small muted">Stored in {E(str(DECISIONS))}: one line per decision, never rewritten. Rebuilding the database does not touch it, and rebuild.sh copies it to data/backups first.</div></div>"""
@@ -1039,12 +1138,6 @@ def deck_page(c, sha: str) -> bytes | None:
         if len(all_nd) > 1:
             name_html += ('<div class="warn small">Copies of this file carry different dates in their names '
                           f'{lab("observed")}: ' + "; ".join(f"{E(x['date'])} (“{E(x['file'])}”)" for x in all_nd) + "</div>")
-    if d["creator"] or d["last_modified_by"]:
-        names = settings.owner_names()
-        author_note = (f"Author and last editor contain none of the owner names ({', '.join(names)})."
-                       if names else "No owner names are set.") + " Set SLIDE_ATLAS_OWNER to change them."
-    else:
-        author_note = "No author or last editor is recorded in the file."
     gen_note = (f'<div class="small warn">The created and last-saved stamps are the {E(d["generator_default"])} default '
                 f'values, not real dates, so they are not used {lab("inferred")}</div>' if d["generator_default"] else "")
     if not d["generator_default"] and (d["created"] or "").startswith(PYTHON_PPTX_CREATED):
@@ -1064,7 +1157,7 @@ def deck_page(c, sha: str) -> bytes | None:
 {fact('Total editing time', f"{d['total_time_min']} min" if d['total_time_min'] else None, 'observed')}
 {fact('Slides', d['slide_count'], 'observed')}{fact('Embedded fonts used in previews', fonts, 'observed')}
 {fact('Embedded fonts the preview could not use', fonts_skipped, 'observed', 'Stored in a format the renderer cannot read; a similar font is used instead.')}
-{'' if d['author_is_owner'] else '<div class="warn">Possibly someone else’s deck ' + lab('inferred') + f'<div class="small muted">{author_note}</div></div>'}
+{owner_box(m, sha)}
 {fact('Fingerprint (sha256)', d['sha'], 'derived')}
 </div>
 <h2>Slides</h2><div class="deckgrid">{tiles}</div>
@@ -1073,12 +1166,23 @@ def deck_page(c, sha: str) -> bytes | None:
     return page(d["name"], body)
 
 
+def owner_mark(m, sha: str) -> str:
+    v, how = m.owner.get(sha, ("unsure", "inferred"))
+    if v == "mine":
+        return ""
+    txt = {"others": "someone else’s", "mixed": "mixed", "unsure": "unclear whose"}[v]
+    if how == "inferred" and v == "others":
+        txt = "possibly someone else’s"
+    return f' <span class="muted small">· {txt}</span>'
+
+
 def decks_page(c) -> bytes:
     rows = c.execute("SELECT * FROM decks ORDER BY best_date DESC, name").fetchall()
+    m = model(c)
     tr = "".join(
         f'<tr><td>{E(d["best_date"] or "?")}{PLANNED if (d["best_date"] or "") > today() else ""}</td>'
         f'<td><a href="/d/{E(d["sha"])}">{E(d["name"])}</a>'
-        f'{"" if d["author_is_owner"] else OTHERS_MARK}</td>'
+        f'{owner_mark(m, d["sha"])}</td>'
         f'<td>{d["slide_count"]}</td><td>{d["n_files"]}</td><td class="small muted">{E(d["best_date_basis"] or "")}</td></tr>' for d in rows)
     return page("Decks", f"""<h1>Decks</h1><p class="muted">{plural(len(rows), 'unique deck file')}, newest first.
 Deck date {lab('inferred')}: the date in the file name, else the last save (as a local date), else a date stamped inside the file.</p>
@@ -1226,7 +1330,7 @@ your decks and build it, then reload this page.</p>"""))
                 if p == "/":
                     return self.send(200, home(c, qs))
                 if p == "/api/search":
-                    res = search(c, qs.get("q", [""])[0], flag(qs, "hidden"), flag(qs, "mine"), scope_of(qs),
+                    res = search(c, qs.get("q", [""])[0], flag(qs, "hidden"), mine_flag(qs), scope_of(qs),
                                  every=flag(qs, "all"), lang=lang_of_qs(qs))
                     if qs.get("format", [""])[0] == "json":
                         for r in res["results"]:

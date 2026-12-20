@@ -12,7 +12,7 @@ Slide Atlas suggests which slide versions belong together. You decide. Your deci
 
 ## Review
 
-`/review` shows one card at a time: first the rule card (do identical-looking copies count as one slide?), then cards that add looks to a family you confirmed, then new suggestions from your own decks, highest value first (recent decks and your own decks weigh more), then others' material.
+`/review` shows one card at a time: first the rule card (do identical-looking copies count as one slide?), then "Is this your deck?" cards for decks whose owner is unclear (keys `Y` mine, `N` someone else's, `M` mixed: both; probably-yours decks first), then cards that add looks to a family you confirmed, then new suggestions from your own decks, highest value first (recent decks and your own decks weigh more), then others' material.
 
 Keys: `Y` yes, `N` no, `1`–`9` leave a look out or back in, `S` skip for now, `U` undo your last decision, `O` open the newest look, `?` highlight the key line.
 
@@ -27,7 +27,7 @@ One JSON object per line, UTF-8. Every line has:
 | `v` | format version, `1` |
 | `id` | random event id (12 hex) |
 | `at` | local time with offset, ISO 8601 |
-| `op` | `rule`, `family`, `different`, `prefer`, `lang` or `undo` |
+| `op` | `rule`, `family`, `different`, `prefer`, `lang`, `owner` or `undo` |
 | `loc` | for every slide named: `deck sha256:slide number` where it was found, so a decision can be read without the database |
 | `app` | app version that wrote the line |
 | `basis` | optional: what the decision was based on (card kind, suggestion links and scores, thresholds) |
@@ -39,6 +39,7 @@ Operations:
 - `different`: `groups`, two or more lists of versions that are not one slide. A suggestion that only links them does not come back. With `basis.from` = `copies`, two identical-looking copies that are not the same slide (for example a progress slide with another step marked): their whole set then no longer counts as one slide.
 - `prefer`: `fam`, `vid`: the go-to version of a family.
 - `lang`: `in` (versions, normally one look), `lang` (`sv`, `en`, `da`, `no`, `de`, `fi`, `fr`, `es`, `nl`, `mixed`, `other` or `none`): the language of their text. The latest line wins. `basis` records the guess it replaced.
+- `owner`: `decks` (deck sha256 fingerprints), `value` (`mine`, `others` or `mixed`), `names` (each deck's file name when decided, so the line can be read without the database). Whose deck it is; the latest line for a deck wins. `basis` records the estimate and its reasons. A decision follows the exact file: an edited and re-saved deck is a new file and gets its own estimate and card.
 - `undo`: `ref`, the id of an earlier line, which then no longer counts. Undoing an undo is not supported; decide again instead.
 
 Lines with a higher `v`, an unknown `op` or broken JSON are skipped and counted on the About page. Decisions about versions that are not in the current build are kept and apply again when those decks return.
