@@ -2,6 +2,20 @@
 
 All notable changes to Slide Atlas. Newest first. Versions follow semantic versioning; 0.x is an early beta: it works, but expect changes.
 
+## 0.5.1 — 2026-12-20
+
+Fixes from a review of the decision cards, before the deck cards are answered in earnest.
+
+- Keys: a held key no longer answers the next cards, and a fresh card waits a moment before it takes keys. Clicking a checkbox no longer stops the keys working.
+- A double-click or a repeated key records one answer, not two. Undo needs the page to have seen your last decision, so a double U or an old tab cannot undo two.
+- "Is this your deck?": other files with the same name each get their own box, with date, how many slides they share with this deck, and their estimate. A box is ticked only when the decks share at least 80% of their slides; skipped decks are left out. History says "and N more decks" when one answer covered several.
+- The estimate: your initials alone (such as "JJ") count as you; "Steve Canny" (a code library's default) and "Walnut Exporter" (an export tool) count as no author; one or two template slides shared with your own decks no longer make a deck "probably yours", and the card says so.
+- Skipped cards come back at the end, the one skipped longest ago first; "Nothing left" appears only when nothing is open.
+- Slide cards: an answer from a tab opened before a rebuild is refused with "reload the page" instead of being applied to other slides. The go-to look is stored only when you pick it, the family's own look can be picked on a join card, and a merge card keeps the look it shows ticked.
+- Go-to looks from earlier card answers count as your choice only when they differ from the look the card ticked by default (39 of 273), so a newer look that joins a family can become its face.
+- The decision file: a file that does not end in a line break no longer loses the next decision; a damaged or wrongly typed line is skipped and counted on the About page instead of stopping the whole replay; each new decision is read back after it is written.
+- Same-day ties between looks are broken the same way everywhere, so the face a card shows is the face search shows.
+
 ## 0.5.0 — 2026-12-20
 
 Your own decks, told apart from everyone else's.

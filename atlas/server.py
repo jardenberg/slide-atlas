@@ -627,6 +627,11 @@ def model(c) -> D.Model:
     return D.Model(D.load(DECISIONS), D.index(c, DB))
 
 
+def last_event(m) -> dict | None:
+    """The newest decision still in force (what U undoes)."""
+    return next((e for e in reversed(m.s.events) if e["op"] != "undo" and e["id"] not in m.s.undone), None)
+
+
 def rule_open(m) -> bool:
     return "twins" not in m.s.rules and m.i.meta.get("twin_sets") not in (None, "0")
 
@@ -691,7 +696,8 @@ def describe(e: dict | None, m) -> str:
         ds = e.get("decks") or []
         nm = (e.get("names") or {}).get(ds[0]) if ds else None
         nm = nm or (m.i.decks.get(ds[0], {}).get("name") if ds else None) or "a deck"
-        return f"Deck “{nm[:60]}”: {D.OWNER.get(e.get('value'), e.get('value'))}"
+        more = f" (and {plural(len(ds) - 1, 'more deck')} with the same name)" if len(ds) > 1 else ""
+        return f"Deck “{nm[:60]}”{more}: {D.OWNER.get(e.get('value'), e.get('value'))}"
     if op == "undo":
         return "Undo of: " + describe(m.s.by_id.get(e.get("ref")), m)
     return str(op)
@@ -705,6 +711,10 @@ def expand(body: dict, m) -> tuple[dict | None, str | None]:
         if not card:
             return None, "this card is already decided; reload the page"
         units = card["units"]
+        # The page sends the looks it showed: after a rebuild or another
+        # decision the same number can mean other slides, so refuse instead.
+        if body.get("units") != [list(u) for u in units]:
+            return None, "this card has changed since the page was opened; reload the page"
         keep = body.get("keep")
         if not isinstance(keep, list) or not all(isinstance(i, int) for i in keep):
             return None, "bad 'keep'"
@@ -729,8 +739,17 @@ def expand(body: dict, m) -> tuple[dict | None, str | None]:
             ev["fam"] = target[1]
         if dropped:
             ev["out"] = sorted(set().union(*(m.unit_vids(u) for u in dropped)))
-        if body.get("go") in ev["in"]:
-            ev["go"] = body["go"]
+        # The page sends go only when it should be stored: you changed the
+        # radio, or leaving it would not give the look shown ticked.
+        go = body.get("go")
+        if isinstance(go, str) and go in m.i.look_of:
+            same_look = m.i.look_vids[m.i.look_of[go]]
+            pick = go if go in ev["in"] else next((x for x in same_look if x in ev["in"]), None)
+            if not pick and target:
+                pick = next((x for x in same_look if m.s.fam_of.get(x) == target[1]), None)
+            if pick:
+                ev["go"] = pick
+                basis["go"] = "chosen"
         return ev, None
     if op == "same":
         a, b = body.get("a"), body.get("b")
@@ -766,9 +785,13 @@ def expand(body: dict, m) -> tuple[dict | None, str | None]:
     if op == "undo":
         ref = body.get("ref")
         if ref == "last":
-            last = next((e for e in reversed(m.s.events) if e["op"] != "undo" and e["id"] not in m.s.undone), None)
+            last = last_event(m)
             if not last:
                 return None, "nothing to undo"
+            # The page says which decision was last when it was shown, so a
+            # second press (or a stale tab) cannot undo an older one as well.
+            if body.get("seen") != last["id"]:
+                return None, "your last decision has already changed; reload the page"
             ref = last["id"]
         return {"op": "undo", "ref": ref}, None
     if op == "rule":
@@ -777,11 +800,21 @@ def expand(body: dict, m) -> tuple[dict | None, str | None]:
         sha, value = body.get("deck"), body.get("value")
         if not (isinstance(sha, str) and sha in m.i.decks):
             return None, "unknown deck"
+        frm = body.get("from") or "deck page"
+        if frm == "card" and sha in m.s.owner:
+            return None, "this deck is already answered; reload the page"
         g = m.i.guess.get(sha, {})
-        also = body.get("also") or []
-        decks = [sha] + [x for x in also if isinstance(x, str) and x in m.i.decks and x != sha][:50]
+        # "Also" covers only unanswered decks with the same name as this one.
+        nm = (m.i.decks[sha]["name"] or "").lower()
+        also = body.get("also") if isinstance(body.get("also"), list) else []
+        also = [x for x in dict.fromkeys(also) if isinstance(x, str) and x in m.i.decks and x != sha
+                and (m.i.decks[x]["name"] or "").lower() == nm and x not in m.s.owner][:50]
+        decks = [x for x in [sha] + also if m.s.owner.get(x) != value]
+        if not decks:
+            return None, "this deck already has that answer; reload the page"
         return {"op": "owner", "decks": decks, "value": value, "names": {x: m.i.decks[x]["name"] for x in decks},
-                "basis": {"from": body.get("from") or "deck page", "guess": g.get("guess"), "why": g.get("why")}}, None
+                "basis": {"from": frm, "guess": g.get("guess"), "why": g.get("why"),
+                          "guesses": {x: m.i.guess.get(x, {}).get("guess") for x in decks}}}, None
     if op == "lang":
         v, code = body.get("vid"), body.get("lang")
         if not (isinstance(v, str) and v in m.i.v):
@@ -805,13 +838,16 @@ def decide(body) -> tuple[int, dict]:
         m = model(c)
         ev, err = expand(body, m)
         if err:
-            return (409 if "already" in err else 400), {"error": err}
+            return (409 if "reload" in err else 400), {"error": err}
         err = D.validate(ev, m.s, c)
         if err:
             return 400, {"error": err}
         e = D.make_event(ev, m.s, c, VERSION)
         D.append(DECISIONS, e)
-        return 200, {"ok": True, "id": e["id"], "said": describe(e, model(c))}
+        m2 = model(c)
+        if e["id"] not in m2.s.by_id:
+            return 500, {"error": "written, but the decision file could not be read back; see the About page"}
+        return 200, {"ok": True, "id": e["id"], "said": describe(e, m2)}
 
 
 def slide_text(m, v: str) -> str:
@@ -831,17 +867,18 @@ def toast_for(m, qs) -> str:
 
 
 REVIEW_JS = """<script>
-const SID=%s,SKIP=%s;let ready=false;setTimeout(()=>ready=true,150);
+const SID=%s,SKIP=%s,UNITS=%s,LAST=%s,GO0=%s;let ready=false;setTimeout(()=>ready=true,400);
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 function to(extra){location.href='/review?'+new URLSearchParams(Object.assign({skip:SKIP.join(',')},extra))}
-function send(b){ready=false;act(b).then(j=>to({done:j.id})).catch(()=>ready=true)}
+function send(b){if(!ready)return;ready=false;act(b).then(j=>to({done:j.id})).catch(e=>{if(String(e).includes('reload'))location.reload();else ready=true})}
 function answer(a){if(SID==='rule')return send({op:'rule',name:'twins',value:a==='yes'});
 const keep=[...document.querySelectorAll('.keep')].filter(x=>x.checked).map(x=>+x.value);
-const g=document.querySelector('input[name=go]:checked');send({op:'card',sid:SID,answer:a,keep,go:g?g.value:null})}
-function skip(){ready=false;to({skip:SKIP.filter(s=>s!==String(SID)).concat([String(SID)]).join(',')})}
-function undo(){send({op:'undo',ref:'last'})}
+const g=document.querySelector('input[name=go]:checked');send({op:'card',sid:SID,answer:a,keep,units:UNITS,go:g&&g.value!==GO0?g.value:null})}
+function skip(){if(!ready)return;ready=false;to({skip:SKIP.filter(s=>s!==String(SID)).concat([String(SID)]).join(',')})}
+function undo(){send({op:'undo',ref:'last',seen:LAST})}
 document.querySelectorAll('.keep').forEach(x=>x.addEventListener('change',()=>x.closest('.unit').classList.toggle('off',!x.checked)));
 for(const[id,f]of[['yes',()=>answer('yes')],['no',()=>answer('no')],['skip',skip],['undo',undo]]){const b=document.getElementById(id);if(b)b.onclick=f}
-document.addEventListener('keydown',e=>{if(!ready||e.metaKey||e.ctrlKey||e.altKey||e.target.matches('input[type=text],textarea'))return;
+document.addEventListener('keydown',e=>{if(!ready||e.repeat||e.metaKey||e.ctrlKey||e.altKey||e.target.matches('input[type=text],input[type=search],textarea'))return;
 const k=e.key.toLowerCase();if(k==='y')answer('yes');else if(k==='n')answer('no');else if(k==='s')skip();else if(k==='u')undo();
 else if(k==='o'){const a=document.querySelector('.unit a');if(a)window.open(a.href)}
 else if(k==='?'){document.getElementById('keys').classList.toggle('warn')}
@@ -860,7 +897,16 @@ def family_card(m, card: dict, total: int, skip: list[str]) -> str:
         units.append({"i": i, "u": u, "vids": vids, "face": m.face(u), "span": m.i.span(vids)})
     units.sort(key=lambda x: (x["span"]["last"] or "", x["face"]), reverse=True)
     ref = units[0]
-    go_default = m.default_face([x["face"] for x in units])
+    # Pre-tick the go-to look you chose for the family, if you chose one;
+    # otherwise the newest complete look. Only a changed radio is stored.
+    fams = [u[1] for u in card["units"] if u[0] == "fam"]
+    target = max(fams, key=lambda f: len(m.fam_vids(f))) if fams else None
+    face, chosen = m.go_to(target) if target else (None, False)
+    go_default = face if chosen else m.default_face([x["face"] for x in units])
+    # Leaving the radio alone stores nothing only when that gives the ticked
+    # look anyway; otherwise the ticked look is sent and stored.
+    all_looks = sorted({m.i.look_of[v] for x in units for v in x["vids"]})
+    go_0 = go_default if chosen or go_default == m.default_face(all_looks) else None
     tiles = []
     for k, x in enumerate(units, 1):
         v, sp = m.i.v[x["face"]], x["span"]
@@ -918,18 +964,19 @@ def family_card(m, card: dict, total: int, skip: list[str]) -> str:
 <div><b>No:</b> they stay separate slides, and this card does not come back.</div></div>{warn}
 <div class="units">{''.join(tiles)}</div>
 {REVIEW_BUTTONS.format(yes="Same slide", no="Different slides", extra="1–9 leave a look out or back in · ")}
-{REVIEW_JS % (card['sid'], json.dumps(skip))}"""
+{REVIEW_JS % (card['sid'], json.dumps(skip), json.dumps([list(u) for u in card['units']]), json.dumps((last_event(m) or {}).get('id')), json.dumps(go_0))}"""
 
 
 OWNER_JS = """<script>
-const DECK=%s,SKIP=%s,ALSO=%s;let ready=false;setTimeout(()=>ready=true,150);
+const DECK=%s,SKIP=%s,LAST=%s;let ready=false;setTimeout(()=>ready=true,400);
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 function to(extra){location.href='/review?'+new URLSearchParams(Object.assign({skip:SKIP.join(',')},extra))}
-function send(b){ready=false;act(b).then(j=>to({done:j.id})).catch(()=>ready=true)}
-function answer(v){const a=document.getElementById('also');send({op:'owner',deck:DECK,value:v,from:'card',also:a&&a.checked?ALSO:[]})}
-function skip(){ready=false;to({skip:SKIP.filter(s=>s!=='d'+DECK).concat(['d'+DECK]).join(',')})}
-function undo(){send({op:'undo',ref:'last'})}
+function send(b){if(!ready)return;ready=false;act(b).then(j=>to({done:j.id})).catch(e=>{if(String(e).includes('reload'))location.reload();else ready=true})}
+function answer(v){send({op:'owner',deck:DECK,value:v,from:'card',also:[...document.querySelectorAll('.also:checked')].map(x=>x.value)})}
+function skip(){if(!ready)return;ready=false;to({skip:SKIP.filter(s=>s!=='d'+DECK).concat(['d'+DECK]).join(',')})}
+function undo(){send({op:'undo',ref:'last',seen:LAST})}
 for(const[id,f]of[['yes',()=>answer('mine')],['no',()=>answer('others')],['mixed',()=>answer('mixed')],['skip',skip],['undo',undo]]){const b=document.getElementById(id);if(b)b.onclick=f}
-document.addEventListener('keydown',e=>{if(!ready||e.metaKey||e.ctrlKey||e.altKey||e.target.matches('input,textarea'))return;
+document.addEventListener('keydown',e=>{if(!ready||e.repeat||e.metaKey||e.ctrlKey||e.altKey||e.target.matches('input[type=text],input[type=search],textarea'))return;
 const k=e.key.toLowerCase();if(k==='y')answer('mine');else if(k==='n')answer('others');else if(k==='m')answer('mixed');
 else if(k==='s')skip();else if(k==='u')undo();else if(k==='o')window.open('/d/'+DECK);
 else if(k==='?'){document.getElementById('keys').classList.toggle('warn')}});
@@ -945,9 +992,23 @@ def owner_card(c, m, sha: str, total: int, skip: list[str]) -> str:
     shown = slides[::step][:12]
     tiles = "".join(f'<a class="card{" hid" if x["hidden"] else ""}" href="/d/{E(sha)}#s{x["idx"]}" target="_blank">'
                     f'<img loading="lazy" src="{R(x["thumb"])}" alt=""><div class="m">{x["idx"]}</div></a>' for x in shown)
-    same = [x for x in m.owner_cards() if x != sha and (m.i.decks[x]["name"] or "").lower() == (d["name"] or "").lower()]
-    also = (f'<div><label><input type="checkbox" id="also" checked> also for {plural(len(same), "other deck")} with the same name '
-            f'(another version of the file)</label></div>') if same else ""
+    # Other unanswered decks with the same name, each with its own box. A box
+    # is ticked only when the two decks share most of their slides.
+    looks = lambda x: [m.i.look_of.get(r[0], r[0]) for r in c.execute("SELECT content_hash FROM slides WHERE deck_sha = ?", (x,))]
+    mine_l = set(looks(sha))
+    same = [x for x in m.owner_cards() if x != sha and "d" + x not in skip
+            and (m.i.decks[x]["name"] or "").lower() == (d["name"] or "").lower()][:50]
+    rows = []
+    for x in same:
+        lx = looks(x)
+        both = sum(1 for lk in lx if lk in mine_l)
+        close = len(mine_l & set(lx)) >= 0.8 * max(len(mine_l), len(set(lx)), 1)
+        gx = {"mine": "probably yours", "others": "probably someone else’s", "unsure": "unclear"}[m.i.guess[x]["guess"]]
+        rows.append(f'<div><label><input type="checkbox" class="also" value="{E(x)}"{" checked" if close else ""}> '
+                    f'{E(m.i.decks[x]["date"] or "no date")} · {both} of its {plural(len(lx), "slide")} also in this deck '
+                    f'{lab("derived")} · estimate: {gx}</label> <a href="/d/{E(x)}" target="_blank">open</a></div>')
+    also = (f'<div style="margin-top:6px"><b>Other files with the same name:</b> a ticked one gets the same answer. '
+            f'Ticked when they share most of their slides.{"".join(rows)}</div>') if rows else ""
     guess = {"mine": "probably yours", "others": "probably someone else’s", "unsure": "unclear"}[g["guess"]]
     paths = "".join(f'<div class="small" style="word-break:break-all">{E(f)}</div>' for f in files[:3])
     more = f'<div class="small muted">and {plural(len(files) - 3, "more copy", "more copies")}</div>' if len(files) > 3 else ""
@@ -966,7 +1027,7 @@ def owner_card(c, m, sha: str, total: int, skip: list[str]) -> str:
 <div><button class="btn" id="yes">Y · Mine</button><button class="btn" id="no">N · Someone else’s</button><button class="btn" id="mixed">M · Mixed</button>
 <button class="btn" id="skip">S · Skip for now</button><button class="btn" id="undo">U · Undo last</button> <a href="/review/history">History</a></div>
 <div class="keys" id="keys">Keys: Y mine · N someone else’s · M mixed · S skip · U undo your last decision · O open the whole deck · ? highlight this line</div>
-{OWNER_JS % (json.dumps(sha), json.dumps(skip), json.dumps(same))}"""
+{OWNER_JS % (json.dumps(sha), json.dumps(skip), json.dumps((last_event(m) or {}).get('id')))}"""
 
 
 def owner_box(m, sha: str) -> str:
@@ -1000,7 +1061,7 @@ so the two ends of a set can differ a little more: usually a re-save, a nudged b
 <div><b>Yes:</b> each set counts as one slide. Search shows it once, with all its decks, and a slide you confirm takes its copies along.</div>
 <div><b>No:</b> copies stay separate, as now. You can change this on the About page.</div></div>
 {pairs}<div style="margin-top:14px">{REVIEW_BUTTONS.format(yes="Yes, one slide", no="No, keep them separate", extra="")}</div>
-{REVIEW_JS % ("'rule'", json.dumps(skip))}"""
+{REVIEW_JS % ("'rule'", json.dumps(skip), 'null', json.dumps((last_event(m) or {}).get('id')), 'null')}"""
 
 
 def review_page(c, qs) -> bytes:
@@ -1016,17 +1077,27 @@ def review_page(c, qs) -> bytes:
         if not card:
             return page("Review", toast + '<h1>Review</h1><p>That suggestion is already decided.</p><p><a href="/review">Next card</a></p>')
         return page("Review", toast + family_card(m, card, total, skip))
-    order = [x for x in cards if str(x["sid"]) not in skip]
-    order += sorted((x for x in cards if str(x["sid"]) in skip), key=lambda x: skip.index(str(x["sid"])))
-    if rule_open(m) and ("rule" not in skip or not order):
+    # Order: the rule, your decks, then slide cards; skipped cards come back
+    # at the end, the one skipped longest ago first.
+    if rule_open(m) and "rule" not in skip:
         return page("Review", toast + rule_card(m, total, skip))
-    d_order = [x for x in decks if "d" + x not in skip]
-    if d_order:
-        return page("Review", toast + owner_card(c, m, d_order[0], total, skip))
-    if not order:
+    d_open = [x for x in decks if "d" + x not in skip]
+    if d_open:
+        return page("Review", toast + owner_card(c, m, d_open[0], total, skip))
+    f_open = [x for x in cards if str(x["sid"]) not in skip]
+    if f_open:
+        return page("Review", toast + family_card(m, f_open[0], total, skip))
+    left = ([("rule", "rule", None)] if rule_open(m) else []) + [("deck", "d" + x, x) for x in decks] \
+        + [("card", str(x["sid"]), x) for x in cards]
+    if not left:
         return page("Review", toast + '<h1>Review</h1><p>Nothing left to review in this build. New suggestions appear '
                     'after a rebuild when new decks arrive.</p><p><a href="/review/history">History of your decisions</a></p>')
-    return page("Review", toast + family_card(m, order[0], total, skip))
+    kind, key, x = min(left, key=lambda t: skip.index(t[1]) if t[1] in skip else -1)
+    if kind == "rule":
+        return page("Review", toast + rule_card(m, total, skip))
+    if kind == "deck":
+        return page("Review", toast + owner_card(c, m, x, total, skip))
+    return page("Review", toast + family_card(m, x, total, skip))
 
 
 def history_page(c) -> bytes:

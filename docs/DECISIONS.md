@@ -35,7 +35,7 @@ One JSON object per line, UTF-8. Every line has:
 Operations:
 
 - `rule`: `name` (`twins`), `value` (true/false). The latest line wins.
-- `family`: `fam` (`f` + 8 hex; new when the app creates it), `in` (versions that join it; a version can be in one family only and moves when it joins another), `out` (versions kept out of it), optional `go` (the go-to version).
+- `family`: `fam` (`f` + 8 hex; new when the app creates it), `in` (versions that join it; a version can be in one family only and moves when it joins another), `out` (versions kept out of it), optional `go` (the go-to version). From 0.5.1 a review card writes `go` only when you picked the look, and marks it with `basis.go: "chosen"`; a card answer from before 0.5.1 always carried the pre-ticked look, so it counts as your choice only when it differs from the look the card would have ticked.
 - `different`: `groups`, two or more lists of versions that are not one slide. A suggestion that only links them does not come back. With `basis.from` = `copies`, two identical-looking copies that are not the same slide (for example a progress slide with another step marked): their whole set then no longer counts as one slide.
 - `prefer`: `fam`, `vid`: the go-to version of a family.
 - `lang`: `in` (versions, normally one look), `lang` (`sv`, `en`, `da`, `no`, `de`, `fi`, `fr`, `es`, `nl`, `mixed`, `other` or `none`): the language of their text. The latest line wins. `basis` records the guess it replaced.

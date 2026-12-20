@@ -47,6 +47,7 @@ class State:
         self.excluded: dict[str, set[str]] = collections.defaultdict(set)
         self.apart: dict[str, set[tuple[str, int]]] = collections.defaultdict(set)
         self.preferred: dict[str, str] = {}
+        self.legacy_go: dict[str, list] = {}  # family -> looks on a pre-0.5.1 card whose go-to was pre-ticked
         self.confirmed_at: dict[str, str] = {}
         self.lang: dict[str, str] = {}
         self.owner: dict[str, str] = {}     # deck sha -> mine / others / mixed
@@ -69,13 +70,15 @@ def load(path: Path) -> State:
     s = State()
     s.stamp = stamp
     if stamp:
-        with open(path, encoding="utf-8") as f:
+        # Read bytes, so one damaged line (a bad byte, a wrong type) is skipped
+        # and counted instead of stopping the whole replay.
+        with open(path, "rb") as f:
             for line in f:
                 if not line.strip():
                     continue
                 try:
-                    e = json.loads(line)
-                    if not isinstance(e, dict) or e.get("v", 0) > FORMAT or e.get("op") not in OPS or not e.get("id"):
+                    e = json.loads(line.decode("utf-8"))     # UnicodeDecodeError is a ValueError
+                    if not well_formed(e):
                         raise ValueError
                 except ValueError:
                     s.bad_lines += 1
@@ -105,8 +108,16 @@ def load(path: Path) -> State:
                     del s.fam_of[v]
                     s.members[fam].discard(v)
                 s.excluded[fam].add(v)
+            # A go-to look counts as your choice when you set it. Card answers
+            # before 0.5.1 always sent the pre-ticked look; Model.go_to counts
+            # such a look as chosen only when it differs from the card's default.
+            b = e.get("basis") if isinstance(e.get("basis"), dict) else {}
             if e.get("go") in s.members[fam]:
                 s.preferred[fam] = e["go"]
+                if "card" in b and b.get("go") != "chosen":
+                    s.legacy_go[fam] = e.get("in", [])
+                else:
+                    s.legacy_go.pop(fam, None)
             s.confirmed_at.setdefault(fam, e.get("at", ""))
         elif op == "different":
             for gi, group in enumerate(e.get("groups", [])):
@@ -114,6 +125,7 @@ def load(path: Path) -> State:
                     s.apart[v].add((e["id"], gi))
         elif op == "prefer":
             s.preferred[e.get("fam")] = e.get("vid")
+            s.legacy_go.pop(e.get("fam"), None)
         elif op == "lang":
             for v in e.get("in", []):
                 s.lang[v] = e.get("lang")
@@ -124,11 +136,38 @@ def load(path: Path) -> State:
     return s
 
 
+def well_formed(e) -> bool:
+    """A line replay can use: a known op, an id, and fields of the right types."""
+    if not (isinstance(e, dict) and e.get("op") in OPS and isinstance(e.get("id"), str) and e["id"]):
+        return False
+    if not isinstance(e.get("v", 0), int) or e.get("v", 0) > FORMAT:
+        return False
+    for k in ("in", "out", "decks"):
+        if k in e and not (isinstance(e[k], list) and all(isinstance(x, str) for x in e[k])):
+            return False
+    if "groups" in e and not (isinstance(e["groups"], list)
+                              and all(isinstance(g, list) and all(isinstance(x, str) for x in g) for g in e["groups"])):
+        return False
+    if "names" in e and not (isinstance(e["names"], dict) and all(isinstance(x, str) for x in e["names"].values())):
+        return False
+    if ("basis" in e and not isinstance(e["basis"], dict)) or ("at" in e and not isinstance(e["at"], str)):
+        return False
+    return all(e.get(k) is None or isinstance(e[k], str) for k in ("fam", "go", "vid", "ref", "name", "lang", "value")
+               if k != "value" or e["op"] == "owner")
+
+
 def append(path: Path, event: dict) -> None:
-    """Add one event to the file, flushed to disk before returning."""
+    """Add one event to the file, flushed to disk before returning. If the file
+    does not end with a newline (a hand edit, a cut-off write), one is added
+    first, so the new line never merges with the last one."""
     line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
     with _lock:
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size:
+            with open(path, "rb") as f:
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    line = "\n" + line
         with open(path, "a", encoding="utf-8") as f:
             f.write(line)
             f.flush()
@@ -198,8 +237,9 @@ def validate(body, state: State, conn: sqlite3.Connection) -> str | None:
             return "unknown family"
         if not (body.get("in") or body.get("out")):
             return "nothing to change"
-        if body.get("go") is not None and body.get("go") not in (body.get("in") or []):
-            return "the go-to look must be one of the slides added"
+        go = body.get("go")
+        if go is not None and go not in (body.get("in") or []) and not (fam and go in state.members.get(fam, ())):
+            return "the go-to look must be one of the slides in the family"
     elif op == "prefer":
         if not (isinstance(fam, str) and fam in state.members and body.get("vid") in state.members[fam]):
             return "that slide is not in that family"
@@ -295,8 +335,16 @@ def index(conn: sqlite3.Connection, db_path: Path) -> Index:
 # Whose deck is it? (an estimate; the owner decides)
 # ---------------------------------------------------------------------------
 
+# Names that tools and templates write into the author fields. "Steve Canny" is
+# python-pptx's default; "Walnut Exporter" is an export tool's.
 NOT_A_PERSON = {"pptxgenjs", "python-pptx", "microsoft office user", "office user", "user", "admin", "administrator",
-                "author", "unknown", "apache poi", "aspose", "powerpoint"}
+                "author", "unknown", "apache poi", "aspose", "powerpoint", "steve canny", "walnut exporter"}
+SHARED_MIN = 3      # slides shared with your own decks needed to count as a sign it is yours
+
+
+def initials(names) -> str:
+    """The owner's initials ("jj" for joakim, jardenberg), with two or more names."""
+    return "".join(n[0] for n in names) if len(names) >= 2 else ""
 
 
 def owner_match(text: str | None, names) -> bool:
@@ -313,7 +361,13 @@ def who(field: str | None, names) -> str:
     f = (field or "").strip()
     if not f or f.lower() in NOT_A_PERSON:
         return ""
-    return "you" if owner_match(f, names) else "other"
+    if owner_match(f, names):
+        return "you"
+    # Just your initials ("JJ", "J.J.") counts as you.
+    ini = initials(names)
+    if ini and "".join(TOK.findall(unicodedata.normalize("NFC", f).lower())) == ini:
+        return "you"
+    return "other"
 
 
 def estimate_owners(conn: sqlite3.Connection, look_of: dict) -> dict:
@@ -324,7 +378,7 @@ def estimate_owners(conn: sqlite3.Connection, look_of: dict) -> dict:
     initials in the file name. Inferred; review cards ask about unclear decks."""
     import settings
     names = settings.owner_names()
-    initials = "".join(n[0] for n in names) if len(names) >= 2 else ""
+    ini = initials(names)
     decks = conn.execute("SELECT sha, name, creator, last_modified_by, slide_count FROM decks").fetchall()
     meta = {}
     for sha, name, cr, ed, n in decks:
@@ -343,12 +397,17 @@ def estimate_owners(conn: sqlite3.Connection, look_of: dict) -> dict:
         named = sum(1 for _, t in ss if owner_match(t, names))
         shared = 0 if sha in by_meta else sum(1 for lk, t in ss if lk in own_looks and t.strip())
         file_words = set(TOK.findall(unicodedata.normalize("NFC", name or "").lower()))
-        in_name = (initials and initials in file_words) or owner_match(name, names)
-        why, signals = [], []
+        in_name = (ini and ini in file_words) or owner_match(name, names)
+        why, signals, notes = [], [], []
         if named:
             signals.append(f"your name is on {named} of {len(ss)} slides")
-        if shared:
+        # One or two shared slides are usually a template (a title or a thank-you
+        # slide), so they are shown but do not count.
+        if shared >= SHARED_MIN:
             signals.append(f"{shared} of {len(ss)} slides also appear in decks you made")
+        elif shared:
+            notes.append(f"only {shared} of {len(ss)} slides also appear in decks you made, too few to count (often a template)")
+            shared = 0
         if in_name:
             signals.append("the file name has your name or initials")
         if c == "you":
@@ -358,14 +417,17 @@ def estimate_owners(conn: sqlite3.Connection, look_of: dict) -> dict:
             out[sha] = {"guess": "mine", "why": ["you saved it last; no author is recorded"], "ask": False}
             continue
         if c == "other" and e == "you":
-            why = [f"{cr.strip()} is the author and you saved it last"] + signals
+            why = [f"{cr.strip()} is the author and you saved it last"] + signals + notes
             out[sha] = {"guess": "mine" if signals else "unsure", "why": why, "ask": True}
         elif c == "" and e == "":
-            why = ["no author or last editor is recorded"] + (signals or ["nothing else points to you"])
+            blank = [x.strip() for x in (cr, ed) if x and x.strip()]
+            first = (f"the author fields hold only a tool’s default name ({', '.join(dict.fromkeys(blank))})" if blank
+                     else "no author or last editor is recorded")
+            why = [first] + (signals or ["nothing else points to you"]) + notes
             out[sha] = {"guess": "mine" if signals else "unsure", "why": why, "ask": True}
         else:
             people = ", ".join(dict.fromkeys(x.strip() for x in (cr, ed) if x and who(x, names) == "other"))
-            why = [f"author or last editor: {people}"] + signals
+            why = [f"author or last editor: {people}"] + signals + notes
             out[sha] = {"guess": "others", "why": why, "ask": bool(named or shared)}
     return out
 
@@ -461,14 +523,16 @@ class Model:
             vs = self.i.look_vids[l]
             sp = self.i.span(vs)
             d = self.i.v[l]
-            return (d["media"] > 0 or not any(self.i.v[x]["media"] for x in looks), not d["approx"], sp["last"] or "", len(sp["decks"]))
-        return max(looks, key=key)
+            return (d["media"] > 0 or not any(self.i.v[x]["media"] for x in looks), not d["approx"], sp["last"] or "", len(sp["decks"]), l)
+        return max(looks, key=key)   # the look id breaks exact ties, so the order of looks never matters
 
     def go_to(self, f: str) -> tuple[str, bool]:
         """(face vid, chosen by the owner)."""
         p = self.s.preferred.get(f)
         if p and p in self.i.v and self.fam(p) == f:
-            return self.i.look_of[p], True
+            old = self.s.legacy_go.get(f)
+            if old is None or self.i.look_of[p] != self.default_face(sorted({self.i.look_of[v] for v in old if v in self.i.look_of}) or [self.i.look_of[p]]):
+                return self.i.look_of[p], True
         return self.default_face(self.looks_of_fam(f)), False
 
     def face(self, key: tuple[str, str]) -> str:

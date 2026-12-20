@@ -111,6 +111,7 @@ The working rule so far: get a version working, use it for real, then fix in bat
 - **0.3.0** Decision cards: the atlas suggests which slides are versions of one slide, and you decide. A language guess for each slide, and links between a slide and its translation.
 - **0.4.0** Your names and folders moved into settings, so anyone with a Mac can run it. First public release.
 - **0.5.0** Your own decks told apart from everyone else's: search shows yours by default, and cards ask about the unclear ones.
+- **0.5.1** Fixes from a review of the decision cards: safer keys and undo, one box per same-name deck, and a decision file that survives damage.
 
 Details in [CHANGELOG.md](CHANGELOG.md).
 
