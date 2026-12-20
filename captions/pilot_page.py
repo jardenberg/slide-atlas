@@ -1,6 +1,9 @@
 """Side-by-side page for a caption pilot (stdlib only).
 
-python3 -I captions/pilot_page.py SAMPLE [JUDGE.json] > data/captions/pilot/index.html
+python3 -I captions/pilot_page.py SAMPLE OUTDIR [JUDGE.json]
+
+Writes OUTDIR/index.html with its own copies of the slide pictures in OUTDIR/img,
+so the folder can be opened or moved on its own.
 
 One row per slide: the picture, then each model's caption. Everything in the
 captions is inferred by AI; the optional judge column is an AI's opinion too.
@@ -9,12 +12,15 @@ import collections
 import html
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
 DATA = Path(os.environ.get("SLIDE_ATLAS_DATA", Path.home() / ".local/share/slide-atlas/data")).expanduser()
 sample = json.load(open(sys.argv[1], encoding="utf-8"))
-judge = {j["vid"]: j for j in json.load(open(sys.argv[2], encoding="utf-8"))} if len(sys.argv) > 2 else {}
+OUTDIR = Path(sys.argv[2])
+(OUTDIR / "img").mkdir(parents=True, exist_ok=True)
+judge = {j["vid"]: j for j in json.load(open(sys.argv[3], encoding="utf-8"))} if len(sys.argv) > 3 else {}
 E = lambda s: html.escape(str(s or ""))
 want = {s["vid"] for s in sample}
 caps = collections.defaultdict(dict)
@@ -60,13 +66,15 @@ for i, s in enumerate(sample, 1):
         jv = (f'<div class="judge"><b>AI judge</b> (inferred): prefers <b>{E(short(j.get("better", "")) if j.get("better") not in ("tie", None) else "neither (tie)")}</b>. '
               f'{E(j.get("why", ""))}' + "".join(f'<div class="flag">{E(short(k))}: {E(v)}</div>' for k, v in (j.get("errors") or {}).items() if v) + "</div>")
     text = (s["title"] + " " + s["body"]).strip()
-    rows.append(f'''<section><div class="slide"><a href="../../{E(s["image"])}" target="_blank"><img src="../../{E(s["image"])}" loading="lazy"></a>
+    img = f"img/{i:02d}-{s['vid'][:12]}.jpg"
+    shutil.copyfile(DATA / s["image"], OUTDIR / img)
+    rows.append(f'''<section><div class="slide"><a href="{img}" target="_blank"><img src="{img}" loading="lazy"></a>
 <div class="meta">{i}. <b>{E(s["deck"])}</b> · slide {s["slide"]} · {E(s["date"])} · {E(s["owner"])} · {E(s["bucket"])}<br>
 <span>slide text: {E(text[:220]) + ("…" if len(text) > 220 else "") if text else "none"} · notes: {len(s["notes"])} characters</span></div>{jv}</div>
 <div class="caps">{"".join(f'<div><h3>{E(short(mo))}</h3>{card(caps[s["vid"]].get(mo))}</div>' for mo in models)}</div></section>''')
 
 head = " · ".join(f'{E(short(mo))}: {t[1]} captions, {t[3]} without, ${t[0]:.3f}, {t[2]} output tokens' for mo, t in tot.items())
-print(f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Caption pilot</title><style>
+(OUTDIR / "index.html").write_text(f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Caption pilot</title><style>
 body{{background:#000;color:#ddd;font:15px/1.45 "Aptos Narrow",Helvetica,Arial,sans-serif;margin:24px auto;max-width:1500px;padding:0 20px}}
 h1{{font-weight:600;letter-spacing:.06em;text-transform:uppercase;border-bottom:1px solid #c00;padding-bottom:8px}}
 section{{display:grid;grid-template-columns:520px 1fr;gap:20px;border-top:1px solid #333;padding:18px 0}}
@@ -77,4 +85,5 @@ img{{width:100%;border:1px solid #333}} .meta{{font-size:13px;color:#aaa;margin-
 .lab{{border:1px solid #c80;color:#c80;font-size:11px;padding:0 4px;border-radius:3px}}
 </style></head><body><h1>Caption pilot · {len(sample)} slides</h1>
 <p>Every caption here is <span class="lab">inferred · AI</span>: written by a model from the slide's picture, text and notes, not checked by a person. {head}.</p>
-{"".join(rows)}</body></html>''')
+{"".join(rows)}</body></html>''', encoding="utf-8")
+print("wrote", OUTDIR / "index.html", len(rows), "slides")
