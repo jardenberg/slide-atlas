@@ -2,6 +2,20 @@
 
 All notable changes to Slide Atlas. Newest first. Versions follow semantic versioning; 0.x is an early beta: it works, but expect changes.
 
+## 0.7.0 — 2026-12-21
+
+Search by meaning with Claude, a settings page, and no more "unknown" languages.
+
+- Match: meaning now asks Claude by default, so LM Studio no longer has to run. Claude Haiku 5.5 reads the search and lists words to look for, with synonyms and translations into Swedish and English; word search collects up to 120 candidate slides from the slide text and the AI descriptions, one per look; Claude picks the ones that fit, best first, and each card says in a line why. Press Enter to search by meaning. A search takes 5 to 8 seconds and costs about a third of a cent; the same search again costs nothing until the app restarts. Sent to Anthropic: the search, and each candidate's title, AI description, topics, some of its text, language and years; no pictures, file names or notes. When Claude cannot be asked, search falls back to words and says why.
+- Search by meaning with LM Studio, on this Mac only, is still there: choose it on the Settings page.
+- A settings page (/settings): every setting, with its value, where it comes from (the page, local.env or the default) and when a change applies. Values saved there are kept in settings.json in the data folder and take precedence over local.env. It also shows whether Anthropic's SDK is installed, which sign-in is used, a button to test it, and this month's searches and cost (from ai-usage.jsonl in the data folder). Only the app's own pages can change settings.
+- New settings: what a new search matches (words or meaning), the service for search by meaning (claude, lmstudio or off), the Claude model, and an Anthropic API key (else the sign-in from `ant auth login`).
+- Languages: a slide with no typed text takes the AI description's reading of the words in its picture (labelled with the model), or shows as "no words" when there are none at all. In the archive it was built on, the 1,323 slides that showed as "unknown" are now 508 with no words, 706 English, 89 Swedish, 15 mixed and 5 other. Without AI descriptions, they show as "no typed text" or "not sure" instead of "unknown".
+- `run.sh` uses `.venv` in the app folder when it is there, the Python environment with Anthropic's SDK (`python3 -m venv .venv && .venv/bin/pip install anthropic`); the description tool uses the same one, so `.venv-captions` is now `.venv`.
+- The README has a screenshot of search by meaning.
+
+Upgrade: pull, then run `./rebuild.sh` (or `python3 -I atlas/lang.py --db <data>/db/atlas.sqlite --captions <data>/captions/captions.jsonl`) to get the new languages, and restart `./run.sh`.
+
 ## 0.6.0 — 2026-12-21
 
 AI descriptions of every slide, and search by meaning.

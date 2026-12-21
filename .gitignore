@@ -27,3 +27,4 @@ batches.jsonl
 local-test.jsonl
 all-items.json
 flagged-items.json
+/.venv

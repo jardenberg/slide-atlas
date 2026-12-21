@@ -333,7 +333,14 @@ def build(data: Path, inventory_run: Path, db_path: Path, version: str) -> dict:
     # and identical-looking copy sets (derived).
     import families
     import lang
-    stats.update(lang.build(db))
+    caps = None
+    if (data / "captions" / "captions.jsonl").exists():
+        try:
+            import ai
+            caps = ai.choose(data / "captions" / "captions.jsonl")
+        except Exception as e:  # never stops the build: languages then rest on the text alone
+            print(f"AI descriptions not read for languages: {e}")
+    stats.update(lang.build(db, caps))
     stats.update({k: v for k, v in families.build(db).items() if not k.startswith("_")})
     for k, v in stats.items():
         db.execute("INSERT INTO meta VALUES (?,?)", (k, str(v)))

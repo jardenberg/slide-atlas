@@ -24,7 +24,7 @@ FORMAT = 1
 OPS = {"rule", "family", "different", "prefer", "undo", "lang", "owner"}
 OWNER = {"mine": "yours", "others": "someone else’s", "mixed": "mixed: yours and someone else’s"}
 LANGS = {"sv": "Swedish", "en": "English", "da": "Danish", "no": "Norwegian", "de": "German", "fi": "Finnish",
-         "fr": "French", "es": "Spanish", "nl": "Dutch", "mixed": "Mixed", "other": "Other", "none": "No language"}
+         "fr": "French", "es": "Spanish", "nl": "Dutch", "mixed": "Mixed", "other": "Other", "none": "No words"}
 FAM_RE = re.compile(r"^f[0-9a-f]{8}$")
 VID_RE = re.compile(r"^[0-9a-f]{64}$")
 MAX_VIDS = 5000

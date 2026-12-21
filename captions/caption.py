@@ -4,9 +4,9 @@ This sends each slide's picture and text off this Mac to Anthropic's API. It
 runs in its own Python environment with Anthropic's SDK, so the app itself
 stays standard-library only:
 
-  .venv-captions/bin/python captions/caption.py estimate SAMPLE --models haiku,sonnet
-  .venv-captions/bin/python captions/caption.py run SAMPLE --models haiku,sonnet --cap 1.00
-  .venv-captions/bin/python captions/caption.py batch ITEMS --models sonnet --cap 40 --run NAME
+  .venv/bin/python captions/caption.py estimate SAMPLE --models haiku,sonnet
+  .venv/bin/python captions/caption.py run SAMPLE --models haiku,sonnet --cap 1.00
+  .venv/bin/python captions/caption.py batch ITEMS --models sonnet --cap 40 --run NAME
 
 "batch" uses the Message Batches API (half price, results within hours). It
 sends chunks of about 100 MB, polls until they end, and writes each result as

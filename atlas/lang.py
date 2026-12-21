@@ -3,10 +3,13 @@
 The guess counts common function words ("och", "the", "og" ...) and
 language-specific letters (å ä ö æ ø ü ß é ñ). A word shared by several
 languages counts for each of them in proportion. Slides with too little
-text take the main language of the decks they appear in. Every guess is
+text take the main language of the decks they appear in. When a slide has
+no typed text, or too little to tell and no deck to follow, the AI
+description's reading of the words in the picture decides, where there is
+one: a language, or "none" when the slide has no words at all. Every guess is
 inferred; the owner can correct it (decisions.py, op "lang").
 
-Usage: python3 -I lang.py --db PATH [--sample N]
+Usage: python3 -I lang.py --db PATH [--captions captions.jsonl] [--sample N]
 """
 from __future__ import annotations
 
@@ -16,10 +19,15 @@ import json
 import random
 import re
 import sqlite3
+import sys
 import unicodedata
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
 
 NAMES = {"sv": "Swedish", "en": "English", "da": "Danish", "no": "Norwegian", "de": "German", "fi": "Finnish",
-         "fr": "French", "es": "Spanish", "nl": "Dutch", "other": "Other"}
+         "fr": "French", "es": "Spanish", "nl": "Dutch", "mixed": "Mixed", "other": "Other", "none": "No words"}
+AI_LANGS = {"en", "sv", "da", "no", "de", "fi", "fr", "es", "nl", "mixed", "other", "none"}
 
 STOP = {
     "en": """the and to of a in is it that for you with on as are be this was have or at by not but from we they an will
@@ -117,9 +125,27 @@ CREATE INDEX lang_lang ON lang(lang);
 """
 
 
-def build(db: sqlite3.Connection) -> dict:
-    """Guess every version's language; write table lang; return meta values."""
+def ai_readings(captions: dict | None) -> dict[str, tuple[str, str]]:
+    """{vid: (language, model name)} from AI descriptions (ai.choose)."""
+    out = {}
+    for vid, e in (captions or {}).items():
+        lg = str((e.get("output") or {}).get("language") or "").strip().lower()
+        if lg in AI_LANGS:
+            out[vid] = (lg, e.get("model") or "")
+    return out
+
+
+def build(db: sqlite3.Connection, captions: dict | None = None) -> dict:
+    """Guess every version's language; write table lang; return meta values.
+    captions: AI descriptions by version (ai.choose), used where the text
+    cannot tell."""
     db.executescript(SCHEMA)
+    ai = ai_readings(captions)
+    try:
+        import ai as AI
+        model_name = AI.model_name
+    except Exception:
+        model_name = lambda m: m or "an AI model"
     own = {}
     for vid, t, b in db.execute("SELECT v.vid, s.title, s.body FROM versions v JOIN slides s ON s.id = v.rep_slide"):
         own[vid] = guess((t or "") + "\n" + (b or ""))
@@ -167,8 +193,17 @@ def build(db: sqlite3.Connection) -> dict:
                          f"{'is' if n == 1 else 'are'} mostly {NAMES[lg]}")
             else:
                 how, basis = "none", f"too little text to tell ({why}), and its decks have no clear main language"
+        if lg is None and vid in ai:
+            alg, model = ai[vid]
+            by = f"{model_name(model)}, from the slide picture"
+            if alg == "none":
+                basis = f"no words on the slide, typed or in the picture (read by {by})"
+            else:
+                basis = (f"{'no typed text' if how == 'notext' else basis}; "
+                         f"the words in the picture read as {NAMES[alg]} (read by {by})")
+            lg, how = alg, "ai"
         rows.append((vid, lg, how, basis))
-        counts[(lg or "unknown", how)] += 1
+        counts[(lg or ("notext" if how == "notext" else "unknown"), how)] += 1
     db.executemany("INSERT INTO lang VALUES (?,?,?,?)", rows)
     by_lang = collections.Counter()
     for (lg, how), n in counts.items():
@@ -183,12 +218,19 @@ def plural(n: int, word: str) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--db", required=True, help="a copy of atlas.sqlite (table lang is rewritten)")
+    ap.add_argument("--db", required=True, help="atlas.sqlite: table lang and the language counts are rewritten")
+    ap.add_argument("--captions", help="captions.jsonl from the description tool, for slides the text cannot tell")
     ap.add_argument("--sample", type=int, default=0)
     a = ap.parse_args()
     db = sqlite3.connect(a.db)
     db.execute("DROP TABLE IF EXISTS lang")
-    stats = build(db)
+    caps = None
+    if a.captions:
+        import ai as AI
+        caps = AI.choose(Path(a.captions))
+    stats = build(db, caps)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'meta'").fetchone():
+        db.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", list(stats.items()))
     db.commit()
     print(json.dumps({k: json.loads(v) for k, v in stats.items()}, indent=1))
     if a.sample:

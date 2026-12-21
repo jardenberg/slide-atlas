@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from version import VERSION  # noqa: E402
 import ai as AI  # noqa: E402
+import online as ONLINE  # noqa: E402
 import decisions as D  # noqa: E402
 import settings  # noqa: E402
 
@@ -99,7 +100,18 @@ def has_ai(c) -> bool:
 
 
 def how_of(qs) -> str:
-    return "meaning" if qs.get("how", [""])[0] == "meaning" else "words"
+    # A link that names where to search ("in") is a word search; otherwise the
+    # default from the settings applies when the link does not say.
+    v = qs.get("how", ["words" if "in" in qs else settings.MATCH_DEFAULT])[0]
+    return "meaning" if v == "meaning" and settings.MEANING != "off" else "words"
+
+
+def meaning_ready(c) -> bool:
+    """Whether the meaning switch is offered: Claude is set up as the service,
+    or LM Studio is and the slides have embeddings."""
+    if settings.MEANING == "claude":
+        return True
+    return settings.MEANING == "lmstudio" and has_ai(c)
 
 
 def flag(qs, name: str) -> bool:
@@ -154,6 +166,12 @@ h1{font-size:30px;margin:0 0 6px}h2{font-size:15px;text-transform:uppercase;lett
 .btn.mini{font-size:12px;padding:2px 8px;margin:4px 0 0}.ok{color:#7ddc8a}
 .card .cap{font-size:12px;color:#d9c49a;margin-top:4px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .desc{background:#0a0a0a;border:1px solid var(--line);border-left:3px solid #8a6420;padding:10px 12px}.desc .lead{font-size:16px;margin-bottom:6px}
+.card .why{font-size:12px;color:#c9d6a0;margin-top:4px}
+.set fieldset{border:1px solid var(--line);margin:0 0 18px;padding:10px 14px}.set legend{color:var(--mut);padding:0 6px}
+.set .row{display:grid;grid-template-columns:220px 1fr;gap:4px 14px;padding:8px 0;border-top:1px solid #1a1a1a}
+.set .row:first-of-type{border-top:0}.set input[type=text],.set input[type=password],.set select{width:100%;max-width:520px;background:#0a0a0a;color:inherit;border:1px solid var(--line);padding:5px 7px;font:inherit}
+.set .help{grid-column:2;font-size:12px;color:var(--mut)}.set .src{grid-column:2;font-size:12px}
+.set .changed{border-color:#8a6420 !important}
 .desc div{margin:3px 0;font-size:14px}.desc .k{color:var(--mut)}.desc a{border-color:#5a4520}
 """
 
@@ -164,7 +182,7 @@ def page(title: str, body: str) -> bytes:
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{E(title)} · {E(settings.TITLE)}</title>
 <style>{CSS}</style></head><body>
-<header><a class="brand" href="/">{E(settings.TITLE.upper())}</a><nav><a href="/">Search</a><a href="/decks">Decks</a>{review}<a href="/about">About</a></nav></header>
+<header><a class="brand" href="/">{E(settings.TITLE.upper())}</a><nav><a href="/">Search</a><a href="/decks">Decks</a>{review}<a href="/settings">Settings</a><a href="/about">About</a></nav></header>
 <main>{body}</main>
 <footer>Slide Atlas v{VERSION} · <a href="/about#changelog">changelog</a> · local only · labels:
 {lab('observed')}{lab('derived')}{lab('inferred')}{lab('confirmed')}</footer>
@@ -246,14 +264,23 @@ def matching(c, toks: list[str], cols: str, vids: list[str]) -> set[str]:
 
 def lang_of_qs(qs) -> str:
     v = qs.get("lang", [""])[0]
-    return v if v in D.LANGS or v == "unknown" else ""
+    return v if v in D.LANGS or v in NO_LANG else ""
+
+
+# Facet values for slides with no language: no typed text (and no AI
+# reading of the picture), or text too thin to tell.
+NO_LANG = {"notext": "no typed text", "unknown": "not sure"}
+
+
+def lang_name(code: str | None) -> str:
+    return D.LANGS.get(code or "", NO_LANG.get(code or "", "not sure"))
 
 
 def lang_cond(m, code: str) -> str | None:
     """SQL condition on v.vid for slides in one language: the guess, with
     the owner's corrections applied. Codes and slide ids are checked before
     they are written into the SQL."""
-    if code not in D.LANGS and code != "unknown":
+    if code not in D.LANGS and code not in NO_LANG:
         return None
     fixed = {}
     for v in m.s.lang:
@@ -263,7 +290,12 @@ def lang_cond(m, code: str) -> str | None:
     to = [v for v, g in fixed.items() if g == code]
     away = [v for v, g in fixed.items() if g != code]
     q = lambda vs: ",".join(f"'{v}'" for v in vs)
-    base = "SELECT vid FROM lang WHERE lang IS NULL" if code == "unknown" else f"SELECT vid FROM lang WHERE lang = '{code}'"
+    if code == "notext":
+        base = "SELECT vid FROM lang WHERE lang IS NULL AND how = 'notext'"
+    elif code == "unknown":
+        base = "SELECT vid FROM lang WHERE lang IS NULL AND how != 'notext'"
+    else:
+        base = f"SELECT vid FROM lang WHERE lang = '{code}'"
     cond = f"(v.vid IN ({base})" + (f" AND v.vid NOT IN ({q(away)})" if away else "") + ")"
     return f"({cond} OR v.vid IN ({q(to)}))" if to else cond
 
@@ -304,8 +336,11 @@ def search(c, q: str, hidden: bool, mine: bool, scope: str = "all", limit: int =
         return {"results": out if every else collapse(c, out, lang), "listed": len(out), "total": total, "words": 0,
                 "partial": 0}
     fallback = None
-    if how == "meaning":
-        res = by_meaning(c, q, base, w, limit, every, lang)
+    if how == "meaning" and settings.MEANING != "off":
+        if settings.MEANING == "claude":
+            res = by_claude(c, q, base, w, limit, every, lang)
+        else:
+            res = by_meaning(c, q, base, w, limit, every, lang)
         if "fallback" not in res:
             return res
         fallback = res["fallback"]
@@ -413,6 +448,124 @@ def by_meaning(c, q: str, base: str, w: str, limit: int, every: bool, lang: str)
             "meaning": True, "searched": searched, "unsearched": everyone - searched}
 
 
+CLAUDE_CANDIDATES = 120
+_ASKED: dict = {}
+_ASKED_LOCK = threading.Lock()
+
+
+def remember(key: tuple, fn):
+    """A small in-memory cache of Claude's answers, so the same search again
+    (a reload, a filter switched back) costs nothing and answers at once."""
+    with _ASKED_LOCK:
+        if key in _ASKED:
+            return _ASKED[key], True
+    v = fn()
+    with _ASKED_LOCK:
+        if len(_ASKED) > 400:
+            _ASKED.clear()
+        _ASKED[key] = v
+    return v, False
+
+
+def term_query(terms: list[str]) -> str:
+    """An FTS5 query for any of the terms: each one a phrase; a last word of
+    4+ letters also matches as a word beginning (Swedish compounds)."""
+    parts = []
+    for t in terms:
+        toks = tokens(t)[:4]
+        if toks:
+            star = "*" if len(toks[-1]) >= 4 else ""
+            parts.append('"' + " ".join(toks) + '"' + star)
+    return " OR ".join(dict.fromkeys(parts))
+
+
+def by_claude(c, q: str, base: str, w: str, limit: int, every: bool, lang: str) -> dict:
+    """Slides chosen by Claude for the meaning of the search (online.py):
+    Claude lists words to look for, word search collects candidates from the
+    slide text and the AI descriptions, and Claude picks and orders the ones
+    that fit. Returns {"fallback": reason} when Claude cannot be asked."""
+    t0 = time.monotonic()
+    key_q = " ".join(q.lower().split())[:500]
+    try:
+        (exp, f1), hit1 = remember(("expand", settings.CLAUDE_MODEL, key_q), lambda: ONLINE.expand(q))
+    except ONLINE.Unavailable as e:
+        return {"fallback": str(e)}
+    terms = exp["terms"]
+    fq = term_query([q] + terms)
+    if not fq:
+        return {"fallback": "Claude suggested no words to look for"}
+    m = model(c)
+    deadline = time.monotonic() + QUERY_SECONDS
+    c.set_progress_handler(lambda: int(time.monotonic() > deadline), 20000)
+    try:
+        text = [r[0] for r in c.execute(
+            "SELECT v.vid FROM versions v JOIN (SELECT vid, bm25(vfts, 0, 6, 3, 1, 1, 0.5) AS r FROM vfts WHERE vfts MATCH ?) f"
+            " ON f.vid = v.vid WHERE 1=1" + w + " ORDER BY f.r LIMIT 600", (limit_to(SCOPES["slide"][1], fq),))]
+        desc = [r[0] for r in c.execute(
+            f"SELECT v.vid FROM versions v JOIN (SELECT vid, {AI_RANK} AS r FROM ai.cfts WHERE cfts MATCH ?) f"
+            " ON f.vid = v.vid WHERE 1=1" + w + " ORDER BY f.r LIMIT 600", (fq,))] if has_ai(c) else []
+    except sqlite3.OperationalError as e:
+        if "interrupt" in str(e).lower():
+            return {"fallback": "collecting candidates took too long"}
+        raise
+    finally:
+        c.set_progress_handler(None, 0)
+    # Text matches and description matches by turns; one slide per look.
+    cands, looks = [], set()
+    for i in range(max(len(text), len(desc))):
+        for lst in (text, desc):
+            if i < len(lst):
+                look = m.i.look_of.get(lst[i], lst[i])
+                if look not in looks:
+                    looks.add(look)
+                    cands.append(lst[i])
+        if len(cands) >= CLAUDE_CANDIDATES:
+            break
+    cands = cands[:CLAUDE_CANDIDATES]
+    info = {"engine": "claude", "intent": exp["intent"], "terms": terms, "candidates": len(cands),
+            "model": f1.get("served_by") or settings.CLAUDE_MODEL, "cost_usd": 0.0 if hit1 else f1["cost_usd"]}
+    if not cands:
+        info["seconds"] = round(time.monotonic() - t0, 1)
+        return {"results": [], "listed": 0, "total": 0, "words": 0, "partial": 0, "claude": info}
+    marks = ",".join("?" * len(cands))
+    facts = {r["vid"]: r for r in c.execute(
+        "SELECT v.vid, v.title, s.body, v.first_date, v.last_date FROM versions v JOIN slides s ON s.id = v.rep_slide"
+        f" WHERE v.vid IN ({marks})", cands)}
+    caps = {}
+    if has_ai(c):
+        caps = {r["vid"]: r for r in c.execute(f"SELECT vid, caption, topics FROM ai.captions WHERE vid IN ({marks})", cands)}
+    sent = []
+    for v in cands:
+        f = facts[v]
+        cp = caps.get(v)
+        a, b = (f["first_date"] or "")[:4], (f["last_date"] or "")[:4]
+        lg = m.lang(v)[0]
+        sent.append({"title": " ".join((f["title"] or "").split())[:160],
+                     "text": " ".join((f["body"] or "").split())[:300],
+                     "caption": " ".join((cp["caption"] or "").split())[:400] if cp else "",
+                     "topics": json.loads(cp["topics"] or "[]")[:8] if cp else [],
+                     "lang": lang_name(lg) if lg else "", "years": a if a == b else f"{a}–{b}"})
+    try:
+        (picks, f2), hit2 = remember(("pick", settings.CLAUDE_MODEL, key_q, tuple(cands)),
+                                     lambda: ONLINE.pick(q, exp["intent"], sent))
+    except ONLINE.Unavailable as e:
+        return {"fallback": str(e)}
+    info["cost_usd"] += 0.0 if hit2 else f2["cost_usd"]
+    info["cached"] = hit1 and hit2
+    why = {cands[i]: r for i, r in picks}
+    order = [cands[i] for i, _ in picks]
+    rows = {}
+    if order:
+        rows = {r["vid"]: dict(r) for r in c.execute(base + f"WHERE v.vid IN ({','.join('?' * len(order))})" + w, order)}
+    out = [dict(rows[v], found="claude", why=why[v]) for v in order if v in rows][:limit]
+    listed = len(out)
+    out = with_lang(c, out)
+    if not every and out:
+        out = collapse(c, out, lang)
+    info["seconds"] = round(time.monotonic() - t0, 1)
+    return {"results": with_captions(c, out), "listed": listed, "total": listed, "words": 0, "partial": 0, "claude": info}
+
+
 def with_captions(c, rows: list[dict]) -> list[dict]:
     """The AI description of each card's slide, where there is one."""
     if not rows or not has_ai(c):
@@ -454,7 +607,7 @@ def collapse(c, rows: list[dict], lang: str = "") -> list[dict]:
                 face = r["vid"]
             f = c.execute(FACE_SQL, (face,)).fetchone()
             d = dict(f) if f else dict(r)
-            for x in ("partial", "found", "score"):
+            for x in ("partial", "found", "score", "why"):
                 if x in r:
                     d[x] = r[x]
             sp = m.i.span(vids)
@@ -488,11 +641,15 @@ def card(r: dict) -> str:
         part += ' · <span class="warn">in the AI description</span>'
     elif r.get("found") == "meaning":
         part += f' · <span title="Closeness in meaning, from about 0.3 (unrelated) to 1 (the same)">closeness {r["score"]:.2f}</span>'
+    elif r.get("found") == "claude":
+        part += ' · <span class="ok">picked by Claude</span>'
 
     if r.get("lang"):
         more = [x for x in r.get("langs", []) if x != r["lang"]]
-        part += (f' · <span title="Language of the slide text ({r.get("lang_label", "inferred")})">{E(r["lang"].upper())}'
-                 f'{"+" + "+".join(E(x.upper()) for x in more) if more else ""}</span>')
+        badge = "no words" if r["lang"] == "none" else r["lang"].upper()
+        more_b = "+".join(E(x.upper()) for x in more if x != "none")
+        part += (f' · <span title="Language of the slide text ({r.get("lang_label", "inferred")})">{E(badge)}'
+                 f'{"+" + more_b if more_b else ""}</span>')
     if r.get("group") == "fam":
         part += f' · <span class="ok">one slide, {plural(r["n_looks"], "look")}</span>{lab("confirmed")}'
     elif r.get("group") == "look":
@@ -501,6 +658,8 @@ def card(r: dict) -> str:
     cap = r.get("caption")
     tip = f' title="{E(cap)} (AI description, inferred)"' if cap else ""
     shown = (f'<div class="cap">{E(cap)}</div>' if cap and r.get("found") in ("ai", "meaning") else "")
+    if r.get("why"):
+        shown = f'<div class="why">{E(r["why"])}</div>' + shown
     return (f'<a class="card" href="/v/{E(r["vid"])}"{tip}>{img}<div class="m"><div class="t">{E(title[:120])}</div>'
             f'{r["n_decks"]} deck{"s" if r["n_decks"] != 1 else ""} · {E(dates)}{lab("inferred")}{planned}{part}{shown}</div></a>')
 
@@ -521,8 +680,19 @@ def results_html(res: dict) -> str:
                  f'{plural(res["searched"], "slide")} searched'
                  + (f'; {plural(res["unsearched"], "slide")} without an AI description left out' if res["unsearched"] else "")
                  + '. Every slide gets a closeness, so the list never runs out: look at the numbers.</p>')
+    cl = res.get("claude")
+    if cl:
+        terms = ", ".join(cl["terms"][:24])
+        took = ("Answered before, so no new cost." if cl.get("cached")
+                else f'{cl["seconds"]} s, about ${cl["cost_usd"]:.4f}.')
+        intent = cl["intent"].rstrip(". ")
+        head += (f'<p class="small muted" style="grid-column:1/-1;margin:0">Picked by {E(ONLINE.model_name(cl["model"]))} '
+                 f'{ai_lab()}, best first, for: <i>{E(intent)}</i>. It chose from {plural(cl["candidates"], "candidate slide")} '
+                 f'that have any of these words in their text or AI description: {E(terms)}. '
+                 f'Sent to Anthropic: your search, and each candidate’s title, AI description and some of its text.'
+                 f' <span title="time and cost of this search">{took}</span></p>')
     if total > n:
-        head = f'<p class="small muted" style="grid-column:1/-1;margin:0">Showing {n} of {total}. Add a word to narrow it.</p>'
+        head += f'<p class="small muted" style="grid-column:1/-1;margin:0">Showing {n} of {total}. Add a word to narrow it.</p>'
     if res.get("partial"):
         w, pt = res["words"], res["partial"]
         shown_parts = sum(1 for r in res["results"] if r.get("partial"))
@@ -542,6 +712,9 @@ def results_html(res: dict) -> str:
         head += (f'<p class="small muted" style="grid-column:1/-1;margin:0">{plural(shown, "card")} for {n} matching versions: '
                  f'slides you confirmed as one, and identical copies if you said they count as one, are shown once. '
                  f'Tick “show every copy” to list them all.</p>')
+    if not n and cl:
+        return head + ('<p class="muted">Claude found no slide that fits among the candidates. Try other words, '
+                       'or Match: words.</p>')
     if not n:
         return head + '<p class="muted">No slides match.</p>'
     return head + "".join(card(r) for r in res["results"])
@@ -566,18 +739,21 @@ def home(c, qs) -> bytes:
     res = search(c, q, flag(qs, "hidden"), mine_flag(qs), scope_of(qs), every=flag(qs, "all"), lang=lg, how=hw)
     sc = scope_of(qs)
     counts = json.loads(meta.get("lang_counts") or "{}")
-    langs = [("", "any")] + [(k, f"{D.LANGS.get(k, 'unknown')} ({n})") for k, n in counts.items() if n]
+    langs = [("", "any")] + [(k, f"{lang_name(k)} ({n})") for k, n in counts.items() if n]
     langs_html = " ".join(f'<label><input type="radio" name="lang" value="{E(k)}" {"checked" if k == lg else ""}> {E(v)}</label>'
                           for k, v in langs)
     scopes = " ".join(f'<label><input type="radio" name="in" value="{k}" {"checked" if k == sc else ""}> {E(v[0])}</label>'
                       for k, v in SCOPES.items() if k != "ai" or ai_ok)
+    hint = ("meaning asks Claude online to find slides on the same subject in other words or languages: press Enter, "
+            "and give it a few seconds" if settings.MEANING == "claude" else
+            "meaning finds slides on the same subject in other words or languages; it needs LM Studio running")
     hows = (f'<div class="opts" id="how">Match: <label><input type="radio" name="how" value="words" {"checked" if hw == "words" else ""}> words</label> '
             f'<label><input type="radio" name="how" value="meaning" {"checked" if hw == "meaning" else ""}> meaning {ai_lab()}</label> '
-            f'<span class="small muted">meaning finds slides on the same subject in other words or languages; it needs LM Studio running</span></div>'
-            if ai_ok else "")
+            f'<span class="small muted">{E(hint)} (<a href="/settings">settings</a>)</span></div>'
+            if meaning_ready(c) else "")
     n_ai = c.execute("SELECT count(*) FROM ai.captions").fetchone()[0] if ai_ok else 0
     body = f"""
-<form action="/" autocomplete="off"><input class="search" id="q" name="q" value="{E(q)}" placeholder="Find a slide…  (press / to focus)" autofocus>
+<form action="/" autocomplete="off" id="f"><input class="search" id="q" name="q" value="{E(q)}" placeholder="Find a slide…  (press / to focus)" autofocus>
 {hows}<div class="opts" id="scope" {'style="display:none"' if hw == "meaning" else ""}>Search in: {scopes}</div>
 <div class="opts" id="langs">Language {lab('inferred')}: {langs_html}</div>
 <div class="opts"><label><input type="hidden" name="mine" value="0"><input type="checkbox" name="mine" value="1" id="mine" {"checked" if mine_flag(qs) else ""}> only slides from your own decks</label> {mine_note(c)}
@@ -587,15 +763,16 @@ def home(c, qs) -> bytes:
 Dates on cards are the earliest and latest deck dates {lab('inferred')}.</p>
 <div class="grid" id="res">{results_html(res)}</div>
 <script>
-const q=document.getElementById('q'),res=document.getElementById('res');let t,seq=0;
+const q=document.getElementById('q'),res=document.getElementById('res');let t,seq=0;const ASK={json.dumps(settings.MEANING == "claude")};
 function meaning(){{const h=document.querySelector('#how input:checked');return !!(h&&h.value==='meaning')}}
 function run(){{const p=new URLSearchParams({{q:q.value}});const sc=document.querySelector('#scope input:checked');const m=meaning();
-const so=document.getElementById('scope');if(so)so.style.display=m?'none':'';if(m)p.set('how','meaning');else if(sc&&sc.value!=='all')p.set('in',sc.value);p.set('mine',document.getElementById('mine').checked?'1':'0');
+const so=document.getElementById('scope');if(so)so.style.display=m?'none':'';if(document.getElementById('how'))p.set('how',m?'meaning':'words');if(!m&&sc&&sc.value!=='all')p.set('in',sc.value);p.set('mine',document.getElementById('mine').checked?'1':'0');
 const lg=document.querySelector('#langs input:checked');if(lg&&lg.value)p.set('lang',lg.value);
 if(document.getElementById('hidden').checked)p.set('hidden','1');if(document.getElementById('all').checked)p.set('all','1');history.replaceState(null,'','/?'+p);
-const my=++seq;fetch('/api/search?'+p).then(r=>r.ok?r.text():Promise.reject(r.status))
+const my=++seq;if(m&&ASK&&q.value.trim())res.innerHTML='<p class="muted">Asking Claude…</p>';fetch('/api/search?'+p).then(r=>r.ok?r.text():Promise.reject(r.status))
 .then(h=>{{if(my===seq)res.innerHTML=h}}).catch(e=>{{if(my===seq)res.innerHTML='<p class="warn">Search failed ('+e+').</p>'}})}}
-q.addEventListener('input',()=>{{clearTimeout(t);t=setTimeout(run,meaning()?350:120)}});
+q.addEventListener('input',()=>{{clearTimeout(t);if(meaning()&&ASK){{seq++;res.innerHTML=q.value.trim()?'<p class="muted">Press Enter to ask Claude.</p>':'';return}}t=setTimeout(run,meaning()?350:120)}});
+document.getElementById('f').addEventListener('submit',e=>{{e.preventDefault();clearTimeout(t);run()}});
 document.querySelectorAll('#mine,#hidden,#all,#scope input,#langs input,#how input').forEach(e=>e.addEventListener('change',run));
 document.addEventListener('keydown',e=>{{if(e.key==='/'&&document.activeElement!==q){{e.preventDefault();q.focus();q.select()}}}});
 </script>"""
@@ -1139,7 +1316,7 @@ def family_card(m, card: dict, total: int, skip: list[str]) -> str:
         rl = m.lang(ref["face"])[0]
         if x is ref:
             diff = '<div class="small muted">The newest look.</div>'
-        elif xl and rl and xl != rl:
+        elif xl and rl and xl != rl and "none" not in (xl, rl):
             diff = (f'<div class="small muted">In {E(D.LANGS.get(xl, xl))}, the newest in {E(D.LANGS.get(rl, rl))}: '
                     f'not compared word by word.</div>')
         else:
@@ -1537,8 +1714,119 @@ def ai_section(c) -> str:
 <div class="small muted">Each description was made by sending the slide's picture, text, alt text, speaker notes and deck date to the Claude API
 (captions/caption.py, run by hand). Where a description named something found only in the deck's file name, the slide was described
 again without the file name, and that version is shown.</div>
-<div>{emb} slides have an embedding for search by meaning, made by {E(settings.EMBED_MODEL)} in LM Studio on this Mac
-({E(settings.LMSTUDIO)}). Search by meaning sends nothing off this Mac; without LM Studio it falls back to word search.</div></div>"""
+<div>Search by meaning: {E(MEANING_NOTE.get(settings.MEANING, ""))} Change it in <a href="/settings">Settings</a>.</div>
+<div>{emb} slides have an embedding, made by {E(settings.EMBED_MODEL)} in LM Studio on this Mac ({E(settings.LMSTUDIO)}): it gives
+“Close in meaning” on each slide's page, which needs nothing running.</div></div>"""
+
+
+MEANING_NOTE = {
+    "claude": "asks Claude online. Your search, and the title, AI description and some of the text of up to "
+              f"{CLAUDE_CANDIDATES} candidate slides, go to Anthropic; pictures, file names and notes do not. "
+              "Without a connection it falls back to word search.",
+    "lmstudio": "compares embeddings made by LM Studio on this Mac; nothing leaves this Mac. Without LM Studio it "
+                "falls back to word search.",
+    "off": "switched off.",
+}
+
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+
+def upper_first(s: str) -> str:
+    return s[:1].upper() + s[1:]
+
+
+def masked(v: str) -> str:
+    return (v[:7] + "…" + v[-4:]) if len(v) > 14 else "set"
+
+
+def setting_row(key: str) -> str:
+    _, env, kind, default, _, label, help_, applies = settings.SPEC[key]
+    src = settings.source(key)
+    val = settings.raw(key)
+    shown = val if val is not None else ""
+    name = f'name="{E(key)}" data-key="{E(key)}"'
+    if kind.startswith("choice:"):
+        opts = "".join(f'<option value="{E(o)}" {"selected" if o == shown else ""}>{E(ONLINE.MODELS.get(o, o))}</option>'
+                       for o in kind[7:].split("|"))
+        field = f'<select {name}>{opts}</select>'
+    elif kind == "secret":
+        ph = f"in use: {masked(shown)}" if shown else "none: the sign-in from ant auth login is used"
+        field = f'<input type="password" {name} value="" placeholder="{E(ph)}" autocomplete="off">'
+    else:
+        field = f'<input type="text" {name} value="{E(shown)}" placeholder="{E(default or "")}">'
+    if src == "settings page":
+        where = (f'Set on this page. <button type="button" class="reset" data-key="{E(key)}">Use local.env or the default</button>')
+    elif src == "default":
+        where = f'Default. {E(env)} in local.env would set it.'
+    else:
+        where = f'From {E(src)} ({E(env)}).'
+    return (f'<div class="row"><label for="{E(key)}">{E(label)}</label><div>{field}</div>'
+            f'<div class="help">{E(help_)}{" " if help_ else ""}<i>{E(upper_first(settings.APPLIES[applies]))}.</i></div>'
+            f'<div class="src muted">{where}</div></div>')
+
+
+def settings_page(c) -> bytes:
+    settings.reload()
+    groups: dict[str, list[str]] = {}
+    for k, *_rest in settings.SETTINGS:
+        groups.setdefault(settings.SPEC[k][4], []).append(k)
+    sets = "".join(f'<fieldset><legend>{E(g)}</legend>{"".join(setting_row(k) for k in ks)}</fieldset>'
+                   for g, ks in groups.items())
+    n_month, usd = ONLINE.month_spend()
+    sdk = ONLINE.sdk_version()
+    py = f"Python {sys.version.split()[0]} ({sys.executable})"
+    if sdk:
+        sdk_line = f"Anthropic's Python SDK {E(sdk)} is installed. {E(py)}."
+    else:
+        sdk_line = (f'<span class="warn">Anthropic’s Python SDK is not installed</span> in the Python this app runs on '
+                    f'({E(py)}), so Claude cannot be asked. In the app folder, run '
+                    f'<code>python3 -m venv .venv &amp;&amp; .venv/bin/pip install anthropic</code>, then start '
+                    f'<code>./run.sh</code> again: it uses .venv when it is there.')
+    if settings.ANTHROPIC_KEY:
+        signin = f"An API key ({E(masked(settings.ANTHROPIC_KEY))}, {E(settings.source('ANTHROPIC_KEY'))})."
+    else:
+        signin = "The sign-in from <code>ant auth login</code>, if this Mac has one."
+    emb = c.execute("SELECT count(*) FROM ai.emb").fetchone()[0] if c is not None and has_ai(c) else 0
+    body = f"""<h1>Settings</h1>
+<p class="small muted">Saved in <code>{E(str(settings.FILE))}</code>, and they take precedence over <code>local.env</code>.
+The data folder itself is set in local.env (SLIDE_ATLAS_DATA): <code>{E(str(DATA))}</code>.</p>
+<div class="facts"><div><b>Search by meaning with Claude</b></div>
+<div>{sdk_line}</div><div>Sign-in: {signin} <button type="button" id="test">Test it</button> <span id="testout" class="small"></span></div>
+<div class="small muted">A test sends one tiny question, for a few hundredths of a cent.</div>
+<div>This month: {plural(n_month, "search", "searches")}, about ${usd:.2f} in all (from <code>ai-usage.jsonl</code> in the data folder).</div>
+<div class="small muted">“Close in meaning” on slide pages uses the {emb} embeddings already made, so it needs neither Claude nor LM Studio.</div></div>
+<form class="set" id="sf" autocomplete="off">{sets}
+<button type="submit">Save</button> <span id="msg" class="small"></span></form>
+<script>
+const sf=document.getElementById('sf'),msg=document.getElementById('msg');
+function post(u,b){{return fetch(u,{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(b)}})
+.then(r=>r.json().then(j=>r.ok?j:Promise.reject(j.error||r.status)))}}
+sf.querySelectorAll('[data-key]').forEach(e=>{{e.dataset.was=e.value;e.addEventListener('input',()=>e.classList.toggle('changed',e.value!==e.dataset.was))}});
+sf.addEventListener('submit',e=>{{e.preventDefault();const ch={{}};
+sf.querySelectorAll('input[data-key],select[data-key]').forEach(x=>{{if(x.value!==x.dataset.was&&!(x.type==='password'&&!x.value))ch[x.dataset.key]=x.value}});
+if(!Object.keys(ch).length){{msg.textContent='Nothing changed.';return}}
+post('/api/settings',{{changes:ch}}).then(j=>{{msg.textContent='Saved: '+j.saved.join(', ')+'.';setTimeout(()=>location.reload(),600)}})
+.catch(e=>{{msg.innerHTML='<span class="warn">'+String(e).replace(/</g,'&lt;')+'</span>'}})}});
+sf.querySelectorAll('button.reset').forEach(b=>b.addEventListener('click',()=>{{const ch={{}};ch[b.dataset.key]=null;
+post('/api/settings',{{changes:ch}}).then(()=>location.reload()).catch(e=>{{msg.textContent=String(e)}})}}));
+document.getElementById('test').addEventListener('click',()=>{{const o=document.getElementById('testout');o.textContent='Asking…';
+post('/api/settings/test',{{}}).then(j=>{{o.innerHTML=j.ok?'<span class="ok">Works</span>: '+j.model+' answered in '+j.ms+' ms.'
+:'<span class="warn">'+String(j.error).replace(/</g,'&lt;')+'</span>'}}).catch(e=>{{o.textContent=String(e)}})}});
+</script>"""
+    return page("Settings", body)
+
+
+def save_settings(body: dict) -> tuple[int, dict]:
+    ch = body.get("changes")
+    if not isinstance(ch, dict) or not ch or len(ch) > 50:
+        return 400, {"error": "send {changes: {setting: value}}"}
+    try:
+        saved = settings.save(ch)
+    except ValueError as e:
+        return 400, {"error": str(e)}
+    return 200, {"saved": [settings.SPEC[k][5] for k in saved] or ["nothing changed"]}
 
 
 # ---------------------------------------------------------------------------
@@ -1579,22 +1867,23 @@ class Handler(BaseHTTPRequestHandler):
     def not_allowed(self):
         if (self.headers.get("Host") or "").lower() not in self.allowed_hosts:
             return self.send(421, b"misdirected request", "text/plain")
-        return self.send(405, b"method not allowed: this app only answers GET, and POST to /api/decide", "text/plain",
+        return self.send(405, b"method not allowed: this app only answers GET, and POST to /api/decide and /api/settings", "text/plain",
                          extra={"Allow": "GET"})
 
     do_HEAD = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = not_allowed
 
     def do_POST(self):
-        """Decisions only: same-origin JSON from the app's own pages."""
+        """Decisions and settings: same-origin JSON from the app's own pages."""
         host = (self.headers.get("Host") or "").lower()
         if host not in self.allowed_hosts:
             return self.send(421, b"misdirected request", "text/plain")
-        if urllib.parse.urlparse(self.path).path != "/api/decide":
+        route = urllib.parse.urlparse(self.path).path
+        if route not in ("/api/decide", "/api/settings", "/api/settings/test"):
             return self.not_allowed()
         origin = self.headers.get("Origin")
         site = self.headers.get("Sec-Fetch-Site")
         if (origin and origin.lower() != f"http://{host}") or (site and site not in ("same-origin", "none")):
-            return self.send(403, b"forbidden: only the app's own pages can record decisions", "text/plain")
+            return self.send(403, b"forbidden: only the app's own pages can record decisions or change settings", "text/plain")
         if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
             return self.send(415, b"send JSON", "text/plain")
         try:
@@ -1606,7 +1895,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(413, b"body missing or too large", "text/plain")
         try:
             body = json.loads(self.rfile.read(n))
-            code, out = decide(body)
+            if not isinstance(body, dict):
+                raise ValueError
+            settings.reload()
+            if route == "/api/settings":
+                code, out = save_settings(body)
+            elif route == "/api/settings/test":
+                code, out = 200, ONLINE.test()
+            else:
+                code, out = decide(body)
         except ValueError:
             code, out = 400, {"error": "not valid JSON"}
         except Exception as e:  # show, don't hide, errors in a personal tool
@@ -1621,6 +1918,7 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(u.query)
         p = urllib.parse.unquote(u.path)
+        settings.reload()
         try:
             if p.startswith("/r/"):
                 rel = p[3:]
@@ -1632,6 +1930,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, f.read_bytes(), "image/jpeg", cache=True)
             if p == "/api/health":
                 return self.send(200, json.dumps({"name": "slide-atlas", "version": VERSION}).encode(), "application/json")
+            if p == "/settings" and not DB.exists():
+                return self.send(200, settings_page(None))
             if not DB.exists():
                 return self.send(503, page("No archive yet", f"""<h1>No archive yet</h1>
 <p>There is no database in <code>{E(str(DATA))}</code>. Run <code>./rebuild.sh</code> in the app folder to find
@@ -1648,6 +1948,8 @@ your decks and build it, then reload this page.</p>"""))
                             r["date_basis"] = "earliest and latest deck dates; see /v/<vid> for each deck's basis"
                             if r.get("caption"):
                                 r["caption_label"] = "inferred-ai"
+                            if r.get("why"):
+                                r["why_label"] = "inferred-ai"
                         return self.send(200, json.dumps(res, ensure_ascii=False).encode(), "application/json")
                     return self.send(200, results_html(res).encode())
                 if p.startswith("/v/"):
@@ -1658,6 +1960,8 @@ your decks and build it, then reload this page.</p>"""))
                     b = decks_page(c)
                 elif p == "/about":
                     b = about_page(c)
+                elif p == "/settings":
+                    b = settings_page(c)
                 elif p == "/review":
                     b = review_page(c, qs)
                 elif p == "/review/history":
@@ -1683,6 +1987,7 @@ def main() -> None:
         DATA = Path(a.data).expanduser().absolute()
         DB = DATA / "db" / "atlas.sqlite"
         RENDERS = (DATA / "renders").resolve()
+        settings.use_data(DATA)
     DECISIONS = Path(a.decisions).expanduser() if a.decisions else DATA / "decisions.jsonl"
     Handler.allowed_hosts = {f"{h}:{a.port}" for h in ("127.0.0.1", "localhost", "[::1]", a.host)}
     if a.host not in ("127.0.0.1", "localhost", "::1"):
