@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from version import VERSION  # noqa: E402
+import ai as AI  # noqa: E402
 import decisions as D  # noqa: E402
 import settings  # noqa: E402
 
@@ -72,10 +73,33 @@ def lab(kind: str) -> str:
     return f'<span class="lab {kind}" title="{E(LABEL_HELP[kind])}">{kind}</span>'
 
 
+AI_HELP = ("Written by an AI model from the slide's picture, its text and speaker notes. "
+           "A best guess: it can misread or miss things. Check it against the slide.")
+
+
+def ai_lab() -> str:
+    return f'<span class="lab inferred" title="{E(AI_HELP)}">inferred · AI</span>'
+
+
 def conn() -> sqlite3.Connection:
     c = sqlite3.connect(DB.absolute().as_uri() + "?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
+    a = AI.db_path(DATA)
+    if a.exists():
+        c.execute("ATTACH DATABASE ? AS ai", (a.absolute().as_uri() + "?mode=ro",))
     return c
+
+
+def has_ai(c) -> bool:
+    """True when the AI descriptions (db/ai.sqlite) are there."""
+    try:
+        return c.execute("SELECT 1 FROM ai.captions LIMIT 1").fetchone() is not None
+    except sqlite3.OperationalError:
+        return False
+
+
+def how_of(qs) -> str:
+    return "meaning" if qs.get("how", [""])[0] == "meaning" else "words"
 
 
 def flag(qs, name: str) -> bool:
@@ -128,6 +152,9 @@ h1{font-size:30px;margin:0 0 6px}h2{font-size:15px;text-transform:uppercase;lett
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0 4px}.pair img{width:100%;aspect-ratio:16/9;object-fit:contain;background:#111}
 .fam{border:1px solid var(--line);border-left:3px solid #7ddc8a;padding:8px 12px;margin:12px 0}.fam .card.cur{border-color:var(--red)}
 .btn.mini{font-size:12px;padding:2px 8px;margin:4px 0 0}.ok{color:#7ddc8a}
+.card .cap{font-size:12px;color:#d9c49a;margin-top:4px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.desc{background:#0a0a0a;border:1px solid var(--line);border-left:3px solid #8a6420;padding:10px 12px}.desc .lead{font-size:16px;margin-bottom:6px}
+.desc div{margin:3px 0;font-size:14px}.desc .k{color:var(--mut)}.desc a{border-color:#5a4520}
 """
 
 
@@ -176,6 +203,7 @@ SCOPES = {
     "slide": ("on the slide", "{title body extra}"),
     "title": ("titles", "{title}"),
     "notes": ("speaker notes", "{notes}"),
+    "ai": ("AI description", None),
 }
 
 
@@ -240,9 +268,16 @@ def lang_cond(m, code: str) -> str | None:
     return f"({cond} OR v.vid IN ({q(to)}))" if to else cond
 
 
+AI_RANK = "bm25(cfts, 0, 4, 2, 2, 2)"
+AI_MATCH = "v.vid IN (SELECT vid FROM ai.cfts WHERE cfts MATCH ?)"
+
+
 def search(c, q: str, hidden: bool, mine: bool, scope: str = "all", limit: int = LIMIT, every: bool = False,
-           lang: str = "") -> dict:
+           lang: str = "", how: str = "words") -> dict:
     toks = tokens(q)
+    ai_ok = has_ai(c)
+    if scope == "ai" and not ai_ok:
+        scope = "all"
     cols = SCOPES.get(scope, SCOPES["all"])[1]
     where = []
     if not hidden:
@@ -268,9 +303,27 @@ def search(c, q: str, hidden: bool, mine: bool, scope: str = "all", limit: int =
         out = with_lang(c, [dict(r) for r in rows])
         return {"results": out if every else collapse(c, out, lang), "listed": len(out), "total": total, "words": 0,
                 "partial": 0}
+    fallback = None
+    if how == "meaning":
+        res = by_meaning(c, q, base, w, limit, every, lang)
+        if "fallback" not in res:
+            return res
+        fallback = res["fallback"]
     deadline = time.monotonic() + QUERY_SECONDS
     c.set_progress_handler(lambda: int(time.monotonic() > deadline), 20000)
     try:
+        if scope == "ai":
+            fq = fts_query(toks)
+            out = [dict(r, found="ai") for r in c.execute(
+                base + f"JOIN (SELECT vid, {AI_RANK} AS r FROM ai.cfts WHERE cfts MATCH ?) f ON f.vid = v.vid"
+                " WHERE 1=1" + w + " ORDER BY f.r LIMIT ?", (fq, limit))]
+            n = c.execute("SELECT count(*) FROM versions v WHERE " + AI_MATCH + w, (fq,)).fetchone()[0]
+            listed = len(out)
+            out = with_lang(c, out)
+            if not every and out:
+                out = collapse(c, out, lang)
+            return {"results": with_captions(c, out), "listed": listed, "total": n, "words": n, "partial": 0,
+                    "capped": capped(q), "fallback": fallback}
         word_match, wargs, cond, args = match_cond(toks, cols)
         fq = wargs[0]
         rows = c.execute(
@@ -278,6 +331,22 @@ def search(c, q: str, hidden: bool, mine: bool, scope: str = "all", limit: int =
             " WHERE 1=1" + w + " ORDER BY f.r LIMIT ?", (fq, limit)).fetchall()
         words = c.execute("SELECT count(*) FROM versions v WHERE " + word_match + w, (fq,)).fetchone()[0]
         out = [dict(r) for r in rows]
+        # Slides that match only through their AI description (in any
+        # language the description is written in, mostly English).
+        ai_only = 0
+        if scope == "all" and ai_ok:
+            fq_ai = fts_query(toks)
+            ai_cond = AI_MATCH + " AND NOT " + word_match
+            ai_only = c.execute("SELECT count(*) FROM versions v WHERE " + ai_cond + w, (fq_ai, fq)).fetchone()[0]
+            room = limit - len(out)
+            if ai_only and room > 0:
+                for r in c.execute(base + f"JOIN (SELECT vid, {AI_RANK} AS r FROM ai.cfts WHERE cfts MATCH ?) f"
+                                   " ON f.vid = v.vid WHERE NOT " + word_match + w + " ORDER BY f.r LIMIT ?",
+                                   (fq_ai, fq, room)):
+                    out.append(dict(r, found="ai"))
+            if cond:
+                cond += " AND NOT " + AI_MATCH
+                args = [*args, fq_ai]
         # Word-part (substring) matches for words of 3+ letters, e.g. inside
         # Swedish compounds: slides that contain the letters but do not match
         # as words. Shorter words such as "AI" must still match as words.
@@ -292,10 +361,12 @@ def search(c, q: str, hidden: bool, mine: bool, scope: str = "all", limit: int =
                     out.append(d)
         if scope == "all" and out:
             # Say when a slide was found only through its notes or deck name.
-            vids = [r["vid"] for r in out]
+            vids = [r["vid"] for r in out if r.get("found") != "ai"]
             on_slide = matching(c, toks, SCOPES["slide"][1], vids)
             in_notes = matching(c, toks, SCOPES["notes"][1], vids) - on_slide
             for r in out:
+                if r.get("found") == "ai":
+                    continue
                 if r["vid"] in in_notes:
                     r["found"] = "notes"
                 elif r["vid"] not in on_slide:
@@ -310,8 +381,47 @@ def search(c, q: str, hidden: bool, mine: bool, scope: str = "all", limit: int =
     out = with_lang(c, out)
     if not every and out:
         out = collapse(c, out, lang)
-    return {"results": out, "listed": listed, "total": words + partial, "words": words, "partial": partial,
-            "capped": capped(q)}
+    return {"results": with_captions(c, out), "listed": listed, "total": words + partial + ai_only, "words": words,
+            "partial": partial, "ai": ai_only, "capped": capped(q), "fallback": fallback}
+
+
+def by_meaning(c, q: str, base: str, w: str, limit: int, every: bool, lang: str) -> dict:
+    """Slides ranked by closeness in meaning to the search: the search and each
+    slide's AI description and text are compared as embeddings (bge-m3 in
+    LM Studio, on this Mac). Returns {"fallback": reason} when that is not
+    possible, and the caller searches by words instead."""
+    if not has_ai(c) or not AI.vectors(DATA)[0]:
+        return {"fallback": "no slide has an embedding yet (run python3 -I atlas/ai.py with LM Studio open)"}
+    try:
+        qv = AI.embed([" ".join(q.split())[:2000]], timeout=30)[0]
+    except AI.Unavailable as e:
+        return {"fallback": str(e)}
+    ranked = AI.rank(qv, DATA)
+    top = [(s, v) for s, v in ranked[:max(limit * 10, 1500)] if D.VID_RE.match(v)]
+    score = {v: s for s, v in top}
+    keep = ",".join(f"'{v}'" for _, v in top) or "''"   # checked hex ids, safe to inline
+    rows = [dict(r) for r in c.execute(base + f"WHERE v.vid IN ({keep})" + w)]
+    rows.sort(key=lambda r: -score[r["vid"]])
+    out = [dict(r, found="meaning", score=round(score[r["vid"]], 3)) for r in rows[:limit]]
+    searched = c.execute("SELECT count(*) FROM versions v WHERE v.vid IN (SELECT vid FROM ai.emb)" + w).fetchone()[0]
+    everyone = c.execute("SELECT count(*) FROM versions v WHERE 1=1" + w).fetchone()[0]
+    listed = len(out)
+    out = with_lang(c, out)
+    if not every and out:
+        out = collapse(c, out, lang)
+    return {"results": with_captions(c, out), "listed": listed, "total": listed, "words": 0, "partial": 0,
+            "meaning": True, "searched": searched, "unsearched": everyone - searched}
+
+
+def with_captions(c, rows: list[dict]) -> list[dict]:
+    """The AI description of each card's slide, where there is one."""
+    if not rows or not has_ai(c):
+        return rows
+    vids = [r["vid"] for r in rows]
+    cap = dict(c.execute(f"SELECT vid, caption FROM ai.captions WHERE vid IN ({','.join('?' * len(vids))})", vids))
+    for r in rows:
+        r["caption"] = cap.get(r["vid"])
+    return rows
 
 
 FACE_SQL = ("SELECT v.*, s.thumb, s.body, s.deck_sha, d.name AS deck_name FROM versions v JOIN slides s ON s.id = v.rep_slide"
@@ -344,7 +454,7 @@ def collapse(c, rows: list[dict], lang: str = "") -> list[dict]:
                 face = r["vid"]
             f = c.execute(FACE_SQL, (face,)).fetchone()
             d = dict(f) if f else dict(r)
-            for x in ("partial", "found"):
+            for x in ("partial", "found", "score"):
                 if x in r:
                     d[x] = r[x]
             sp = m.i.span(vids)
@@ -374,6 +484,10 @@ def card(r: dict) -> str:
         part += ' · <span class="warn">only in speaker notes</span>'
     elif r.get("found") == "elsewhere":
         part += ' · <span class="warn">not on the slide (deck name or notes)</span>'
+    elif r.get("found") == "ai":
+        part += ' · <span class="warn">in the AI description</span>'
+    elif r.get("found") == "meaning":
+        part += f' · <span title="Closeness in meaning, from about 0.3 (unrelated) to 1 (the same)">closeness {r["score"]:.2f}</span>'
 
     if r.get("lang"):
         more = [x for x in r.get("langs", []) if x != r["lang"]]
@@ -384,8 +498,11 @@ def card(r: dict) -> str:
     elif r.get("group") == "look":
         part += f' · {r["n_versions"]} identical copies{lab("derived")}'
     img = f'<img loading="lazy" src="{R(r["thumb"])}" alt="">' if r.get("thumb") else '<img alt="">'
-    return (f'<a class="card" href="/v/{E(r["vid"])}">{img}<div class="m"><div class="t">{E(title[:120])}</div>'
-            f'{r["n_decks"]} deck{"s" if r["n_decks"] != 1 else ""} · {E(dates)}{lab("inferred")}{planned}{part}</div></a>')
+    cap = r.get("caption")
+    tip = f' title="{E(cap)} (AI description, inferred)"' if cap else ""
+    shown = (f'<div class="cap">{E(cap)}</div>' if cap and r.get("found") in ("ai", "meaning") else "")
+    return (f'<a class="card" href="/v/{E(r["vid"])}"{tip}>{img}<div class="m"><div class="t">{E(title[:120])}</div>'
+            f'{r["n_decks"]} deck{"s" if r["n_decks"] != 1 else ""} · {E(dates)}{lab("inferred")}{planned}{part}{shown}</div></a>')
 
 
 def results_html(res: dict) -> str:
@@ -395,6 +512,15 @@ def results_html(res: dict) -> str:
         return f'<p class="muted">{E(res["note"])}</p>'
     n, total = res.get("listed", len(res["results"])), res["total"]
     head = ""
+    if res.get("fallback"):
+        head += (f'<p class="small warn" style="grid-column:1/-1;margin:0">Search by meaning is not available: '
+                 f'{E(res["fallback"])}. Showing word matches instead.</p>')
+    if res.get("meaning"):
+        head += (f'<p class="small muted" style="grid-column:1/-1;margin:0">Closest in meaning first {ai_lab()}: your words are '
+                 f'compared with each slide’s AI description and text by {E(settings.EMBED_MODEL)} in LM Studio, on this Mac. '
+                 f'{plural(res["searched"], "slide")} searched'
+                 + (f'; {plural(res["unsearched"], "slide")} without an AI description left out' if res["unsearched"] else "")
+                 + '. Every slide gets a closeness, so the list never runs out: look at the numbers.</p>')
     if total > n:
         head = f'<p class="small muted" style="grid-column:1/-1;margin:0">Showing {n} of {total}. Add a word to narrow it.</p>'
     if res.get("partial"):
@@ -404,6 +530,10 @@ def results_html(res: dict) -> str:
         head += (f'<p class="small muted" style="grid-column:1/-1;margin:0">{w} {"slide has" if w == 1 else "slides have"} '
                  f'your words as whole words or word beginnings. {pt} more {"has" if pt == 1 else "have"} '
                  f'your letters inside longer words.{tail}</p>')
+    if res.get("ai"):
+        head += (f'<p class="small muted" style="grid-column:1/-1;margin:0">{plural(res["ai"], "slide")} '
+                 f'{"matches" if res["ai"] == 1 else "match"} only through {"its" if res["ai"] == 1 else "their"} '
+                 f'AI description {ai_lab()}, listed after the slides that have your words.</p>')
     if res.get("capped"):
         head += (f'<p class="small muted" style="grid-column:1/-1;margin:0">Only the first {MAX_TOKENS} words '
                  f'of your search were used.</p>')
@@ -431,33 +561,42 @@ def home(c, qs) -> bytes:
     q = qs.get("q", [""])[0]
     meta = dict(c.execute("SELECT key, value FROM meta").fetchall())
     lg = lang_of_qs(qs)
-    res = search(c, q, flag(qs, "hidden"), mine_flag(qs), scope_of(qs), every=flag(qs, "all"), lang=lg)
+    hw = how_of(qs)
+    ai_ok = has_ai(c)
+    res = search(c, q, flag(qs, "hidden"), mine_flag(qs), scope_of(qs), every=flag(qs, "all"), lang=lg, how=hw)
     sc = scope_of(qs)
     counts = json.loads(meta.get("lang_counts") or "{}")
     langs = [("", "any")] + [(k, f"{D.LANGS.get(k, 'unknown')} ({n})") for k, n in counts.items() if n]
     langs_html = " ".join(f'<label><input type="radio" name="lang" value="{E(k)}" {"checked" if k == lg else ""}> {E(v)}</label>'
                           for k, v in langs)
     scopes = " ".join(f'<label><input type="radio" name="in" value="{k}" {"checked" if k == sc else ""}> {E(v[0])}</label>'
-                      for k, v in SCOPES.items())
+                      for k, v in SCOPES.items() if k != "ai" or ai_ok)
+    hows = (f'<div class="opts" id="how">Match: <label><input type="radio" name="how" value="words" {"checked" if hw == "words" else ""}> words</label> '
+            f'<label><input type="radio" name="how" value="meaning" {"checked" if hw == "meaning" else ""}> meaning {ai_lab()}</label> '
+            f'<span class="small muted">meaning finds slides on the same subject in other words or languages; it needs LM Studio running</span></div>'
+            if ai_ok else "")
+    n_ai = c.execute("SELECT count(*) FROM ai.captions").fetchone()[0] if ai_ok else 0
     body = f"""
 <form action="/" autocomplete="off"><input class="search" id="q" name="q" value="{E(q)}" placeholder="Find a slide…  (press / to focus)" autofocus>
-<div class="opts" id="scope">Search in: {scopes}</div>
+{hows}<div class="opts" id="scope" {'style="display:none"' if hw == "meaning" else ""}>Search in: {scopes}</div>
 <div class="opts" id="langs">Language {lab('inferred')}: {langs_html}</div>
 <div class="opts"><label><input type="hidden" name="mine" value="0"><input type="checkbox" name="mine" value="1" id="mine" {"checked" if mine_flag(qs) else ""}> only slides from your own decks</label> {mine_note(c)}
 <label><input type="checkbox" name="hidden" value="1" id="hidden" {"checked" if flag(qs, "hidden") else ""}> include slides hidden everywhere</label>
 <label><input type="checkbox" name="all" value="1" id="all" {"checked" if flag(qs, "all") else ""}> show every copy</label></div></form>
-<p class="stats">{plural(int(meta.get('decks') or 0), 'deck')} · {plural(int(meta.get('versions') or 0), 'unique slide')} {lab('derived')} · {plural(int(meta.get('slide_instances') or 0), 'appearance')} · built {E(meta.get('built',''))}.
+<p class="stats">{plural(int(meta.get('decks') or 0), 'deck')} · {plural(int(meta.get('versions') or 0), 'unique slide')} {lab('derived')} · {plural(int(meta.get('slide_instances') or 0), 'appearance')} · built {E(meta.get('built',''))}{f" · {n_ai} with an AI description" if n_ai else ""}.
 Dates on cards are the earliest and latest deck dates {lab('inferred')}.</p>
 <div class="grid" id="res">{results_html(res)}</div>
 <script>
 const q=document.getElementById('q'),res=document.getElementById('res');let t,seq=0;
-function run(){{const p=new URLSearchParams({{q:q.value}});const sc=document.querySelector('#scope input:checked');if(sc&&sc.value!=='all')p.set('in',sc.value);p.set('mine',document.getElementById('mine').checked?'1':'0');
+function meaning(){{const h=document.querySelector('#how input:checked');return !!(h&&h.value==='meaning')}}
+function run(){{const p=new URLSearchParams({{q:q.value}});const sc=document.querySelector('#scope input:checked');const m=meaning();
+const so=document.getElementById('scope');if(so)so.style.display=m?'none':'';if(m)p.set('how','meaning');else if(sc&&sc.value!=='all')p.set('in',sc.value);p.set('mine',document.getElementById('mine').checked?'1':'0');
 const lg=document.querySelector('#langs input:checked');if(lg&&lg.value)p.set('lang',lg.value);
 if(document.getElementById('hidden').checked)p.set('hidden','1');if(document.getElementById('all').checked)p.set('all','1');history.replaceState(null,'','/?'+p);
 const my=++seq;fetch('/api/search?'+p).then(r=>r.ok?r.text():Promise.reject(r.status))
 .then(h=>{{if(my===seq)res.innerHTML=h}}).catch(e=>{{if(my===seq)res.innerHTML='<p class="warn">Search failed ('+e+').</p>'}})}}
-q.addEventListener('input',()=>{{clearTimeout(t);t=setTimeout(run,120)}});
-document.querySelectorAll('#mine,#hidden,#all,#scope input,#langs input').forEach(e=>e.addEventListener('change',run));
+q.addEventListener('input',()=>{{clearTimeout(t);t=setTimeout(run,meaning()?350:120)}});
+document.querySelectorAll('#mine,#hidden,#all,#scope input,#langs input,#how input').forEach(e=>e.addEventListener('change',run));
 document.addEventListener('keydown',e=>{{if(e.key==='/'&&document.activeElement!==q){{e.preventDefault();q.focus();q.select()}}}});
 </script>"""
     return page("Search", body)
@@ -591,6 +730,7 @@ def version_page(c, vid: str) -> bytes | None:
 {lang_html}
 {family_box(m, vid)}
 {'<div class="warn">Possibly someone else’s material ' + lab('inferred') + '<div class="small muted">None of the decks it appears in is yours, by your answer or the estimate. Each deck page says why.</div></div>' if others else ''}
+{describe_ai(c, vid)}
 <h2>Text on the slide {lab('observed')}</h2><div class="pre">{E((rep['title'] or '') + (chr(10) if rep['title'] else '') + (rep['body'] or '')) or '(none)'}</div>
 {f'<h2>Footer, date and slide number {lab("observed")}</h2><div class="pre small">{E(chr(10).join(footers))}</div>' if footers else ''}
 <h2>Speaker notes {lab('observed')}</h2><p class="small muted">As stored in the file. Accuracy not checked: notes may have been copied from other slides or generated.</p>{notes_html}
@@ -603,10 +743,86 @@ def version_page(c, vid: str) -> bytes | None:
 {design_html}
 {f'<h2>Identical-looking copies {lab("derived")}</h2><p class="small muted">The same words, and each picture within 4 of 64 fingerprint bits of another copy. They count as one slide if you said so in Review. Use “not the same slide” for an exception, such as a progress slide with a different step marked.</p>' + split_note + '<div class="grid">' + ''.join(mate_card(x) for x in mates[:24]) + '</div>' if mates else ''}
 {f'<h2>Same words, different version {lab("derived")}</h2><p class="small muted">Identical text once case and punctuation are ignored (footers, dates and slide numbers left out); the design, images or notes differ.</p><div class="grid">' + ''.join(with_same(vid, dict(r), m) for r in same_text) + '</div>' if same_text else ''}
+{close_in_meaning(c, m, vid, set(mates) | {s["vid"] for s in same_text} | {s["vid"] for s in similar})}
 {f'<h2>Similar layout (often just the same template) {lab("derived")}</h2><p class="small muted">Rendered slides differ in at most 6 of 64 picture fingerprint bits, whatever their words. Mostly the same template; sometimes the same slide edited or translated. Use “+ same slide” for those. Previews that are almost one flat colour are left out.</p><div class="grid">' + ''.join(with_same(vid, r, m) for r in similar) + '</div>' if similar else ''}
 <script>document.addEventListener('keydown',e=>{{if((e.key==='f'||e.key==='F')&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.target.matches('input,select,textarea'))document.getElementById('big').requestFullscreen()}})</script>
 """
     return page(title[:60], body)
+
+
+def nice_date(at: str | None) -> str:
+    try:
+        d = dt.date.fromisoformat((at or "")[:10])
+        return f"{d.day} {d:%B %Y}"
+    except ValueError:
+        return "an unknown date"
+
+
+def describe_ai(c, vid: str) -> str:
+    """The slide's AI description, with what it was made from."""
+    if not has_ai(c):
+        return ""
+    r = c.execute("SELECT * FROM ai.captions WHERE vid = ?", (vid,)).fetchone()
+    if not r:
+        return f'<h2>Description {ai_lab()}</h2><p class="small muted">No AI description for this slide yet.</p>'
+    topics = json.loads(r["topics"] or "[]")
+    names = json.loads(r["names"] or "[]")
+    link = lambda t: f'<a href="/?{E(urllib.parse.urlencode({"q": t, "in": "ai"}))}">{E(t)}</a>'
+    rows = []
+    if r["message"]:
+        rows.append(f'<div><span class="k">Point:</span> {E(r["message"])}</div>')
+    if r["visual"]:
+        rows.append(f'<div><span class="k">Picture:</span> {E(r["visual"])}</div>')
+    kind = " · ".join(x for x in (f'<span class="k">Kind:</span> {E(r["kind"])}' if r["kind"] else "",
+                                  f'<span class="k">Language:</span> {E(r["language"])}' if r["language"] else "") if x)
+    if kind:
+        rows.append(f"<div>{kind}</div>")
+    if topics:
+        rows.append(f'<div><span class="k">Topics:</span> {", ".join(link(t) for t in topics)}</div>')
+    if names:
+        rows.append(f'<div><span class="k">Names and logos seen:</span> {", ".join(link(t) for t in names)}</div>')
+    if r["unclear"]:
+        rows.append(f'<div><span class="k">Unclear:</span> {E(r["unclear"])}</div>')
+    made = (f'Written by {E(AI.model_name(r["model"]))} on {nice_date(r["at"])} from the slide picture, its text, alt text '
+            f'and speaker notes, and the deck’s date, {E(AI.PROMPT_NOTES.get(r["prompt"], "prompt " + (r["prompt"] or "?")))}. '
+            'It can misread or miss things. Topics and names search the AI descriptions.')
+    return (f'<h2>Description {ai_lab()}</h2><div class="desc"><div class="lead">{E(r["caption"])}</div>{"".join(rows)}</div>'
+            f'<div class="small muted" style="margin-top:6px">{made}</div>')
+
+
+def close_in_meaning(c, m, vid: str, skip: set) -> str:
+    """Slides whose AI descriptions and text are closest to this slide's."""
+    if not has_ai(c):
+        return ""
+    q = AI.vector_of(vid, DATA)
+    if q is None:
+        return ""
+    own = [r[0] for r in c.execute("SELECT DISTINCT deck_sha FROM slides WHERE content_hash = ?", (vid,))]
+    same_deck = f"SELECT 1 FROM slides WHERE content_hash = ? AND deck_sha IN ({','.join('?' * len(own))}) LIMIT 1"
+    out, seen = [], set()
+    for s, x in AI.rank(q, DATA):
+        if x == vid or x in skip or not D.VID_RE.match(x):
+            continue
+        k = m.group_key(x)
+        if k in seen or k == m.group_key(vid):
+            continue
+        seen.add(k)
+        if own and c.execute(same_deck, (x, *own)).fetchone():
+            continue
+        f = c.execute(FACE_SQL, (x,)).fetchone()
+        if not f:
+            continue
+        r = dict(f, found="meaning", score=round(s, 3))
+        r["lang"], r["lang_label"], _ = m.lang(x)
+        out.append(r)
+        if len(out) == 12:
+            break
+    if not out:
+        return ""
+    out = with_captions(c, out)
+    return (f'<h2>Close in meaning {ai_lab()}</h2><p class="small muted">Slides whose AI descriptions and text are closest '
+            f'to this one’s, by {E(settings.EMBED_MODEL)} on this Mac: often the same subject in another deck, design or '
+            f'language. Slides from the same decks, and slides already listed above, are left out.</p><div class="grid">' + "".join(card(r) for r in out) + "</div>")
 
 
 # ---------------------------------------------------------------------------
@@ -1297,9 +1513,32 @@ def about_page(c) -> bytes:
 <div>Inventory run {E(meta.get('inventory_run',''))}; database built {E(meta.get('built',''))}.</div>
 {gaps}
 <div>Rendering by the vendored slideflow-core v1.1.0 engine (MIT), with small local fixes. Previews are approximate where marked.</div></div>
+{ai_section(c)}
 {decisions_section(model(c))}
 {sk_html}
 <h2 id="changelog">Changelog</h2><div class="pre">{E(cl)}</div>""")
+
+
+def ai_section(c) -> str:
+    if not has_ai(c):
+        return (f'<h2>AI descriptions {ai_lab()}</h2><p class="small muted">None yet. See “AI descriptions and search by '
+                'meaning” in the README.</p>')
+    n = c.execute("SELECT count(*) FROM ai.captions").fetchone()[0]
+    by = c.execute("SELECT model, prompt, count(*) AS n, min(at) AS a, max(at) AS b FROM ai.captions GROUP BY model, prompt "
+                   "ORDER BY n DESC").fetchall()
+    emb = c.execute("SELECT count(*) FROM ai.emb").fetchone()[0]
+    loaded = (c.execute("SELECT value FROM ai.meta WHERE key = 'loaded'").fetchone() or [""])[0]
+    total = c.execute("SELECT count(*) FROM versions").fetchone()[0]
+    rows = "".join(f'<div>{r["n"]} by {E(AI.model_name(r["model"]))}, {E(AI.PROMPT_NOTES.get(r["prompt"], r["prompt"] or "?"))} '
+                   f'({E((r["a"] or "")[:10])}{" to " + E((r["b"] or "")[:10]) if (r["b"] or "")[:10] != (r["a"] or "")[:10] else ""})</div>'
+                   for r in by)
+    return f"""<h2>AI descriptions and search by meaning {ai_lab()}</h2><div class="facts">
+<div>{n} of {total} unique slides have an AI description. Loaded {E(loaded)}.</div>{rows}
+<div class="small muted">Each description was made by sending the slide's picture, text, alt text, speaker notes and deck date to the Claude API
+(captions/caption.py, run by hand). Where a description named something found only in the deck's file name, the slide was described
+again without the file name, and that version is shown.</div>
+<div>{emb} slides have an embedding for search by meaning, made by {E(settings.EMBED_MODEL)} in LM Studio on this Mac
+({E(settings.LMSTUDIO)}). Search by meaning sends nothing off this Mac; without LM Studio it falls back to word search.</div></div>"""
 
 
 # ---------------------------------------------------------------------------
@@ -1402,11 +1641,13 @@ your decks and build it, then reload this page.</p>"""))
                     return self.send(200, home(c, qs))
                 if p == "/api/search":
                     res = search(c, qs.get("q", [""])[0], flag(qs, "hidden"), mine_flag(qs), scope_of(qs),
-                                 every=flag(qs, "all"), lang=lang_of_qs(qs))
+                                 every=flag(qs, "all"), lang=lang_of_qs(qs), how=how_of(qs))
                     if qs.get("format", [""])[0] == "json":
                         for r in res["results"]:
                             r["date_label"] = "inferred"
                             r["date_basis"] = "earliest and latest deck dates; see /v/<vid> for each deck's basis"
+                            if r.get("caption"):
+                                r["caption_label"] = "inferred-ai"
                         return self.send(200, json.dumps(res, ensure_ascii=False).encode(), "application/json")
                     return self.send(200, results_html(res).encode())
                 if p.startswith("/v/"):

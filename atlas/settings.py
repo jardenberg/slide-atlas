@@ -13,6 +13,10 @@ exists (copy `local.env.example`). Every setting is optional.
                        (default: every deck Spotlight knows of, plus Desktop,
                        Documents and Downloads)
   SLIDE_ATLAS_EXCLUDE  folders to skip, separated by ":"
+  SLIDE_ATLAS_LMSTUDIO     LM Studio's local server, for search by meaning
+                           (default http://127.0.0.1:1234)
+  SLIDE_ATLAS_EMBED_MODEL  the embedding model in LM Studio
+                           (default text-embedding-bge-m3)
 
 Relative folder paths are taken from the app folder.
 """
@@ -41,6 +45,8 @@ DATA = _abs(os.environ.get("SLIDE_ATLAS_DATA") or "~/.local/share/slide-atlas/da
 TITLE = (os.environ.get("SLIDE_ATLAS_TITLE") or "").strip() or "Slide Atlas"
 ROOTS = _paths(os.environ.get("SLIDE_ATLAS_ROOTS"))
 EXCLUDE = _paths(os.environ.get("SLIDE_ATLAS_EXCLUDE"))
+LMSTUDIO = (os.environ.get("SLIDE_ATLAS_LMSTUDIO") or "").strip() or "http://127.0.0.1:1234"
+EMBED_MODEL = (os.environ.get("SLIDE_ATLAS_EMBED_MODEL") or "").strip() or "text-embedding-bge-m3"
 
 
 def owner_names() -> tuple[str, ...]:

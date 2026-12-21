@@ -1,12 +1,15 @@
-"""Build blind A/B/C judge batches: Sonnet p2 vs two local models on the 50 pilot slides."""
+"""Build blind A/B/C judge batches: Sonnet p2 vs two local models on the 50 pilot slides.
+
+  python3 -I captions/build_tri.py OUTDIR
+"""
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
-RT = Path.home() / ".local/share/jjos-runtime/slide-atlas"
-DATA = RT / "data"
-OUTDIR = Path("/private/tmp/claude-501/s/017676066708/scratchpad/caption-judge-local")
+DATA = Path(os.environ.get("SLIDE_ATLAS_DATA", Path.home() / ".local/share/slide-atlas/data")).expanduser()
+OUTDIR = Path(sys.argv[1])
 MODELS = ["claude-sonnet-5-5", "lmstudio:google/gemma-4-26b-a4b", "lmstudio:qwen/qwen3.8-27b"]
 
 sample = json.load(open(DATA / "captions/pilot/sample.json", encoding="utf-8"))

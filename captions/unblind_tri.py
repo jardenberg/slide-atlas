@@ -1,11 +1,12 @@
 """Unblind the A/B/C judge results and tally per model. Usage: python3 -I unblind_tri.py RESULT.json"""
 import collections
 import json
+import os
 import statistics
 import sys
 from pathlib import Path
 
-DATA = Path.home() / ".local/share/jjos-runtime/slide-atlas/data"
+DATA = Path(os.environ.get("SLIDE_ATLAS_DATA", Path.home() / ".local/share/slide-atlas/data")).expanduser()
 key = json.load(open(DATA / "captions/pilot/tri-key.json"))
 raw = json.load(open(sys.argv[1]))
 res = raw.get("result", raw) if isinstance(raw, dict) else raw

@@ -20,3 +20,10 @@ atlas.building*
 *.sqlite
 *.sqlite-*
 decisions*.jsonl
+/.venv*/
+venv-caption/
+captions.jsonl
+batches.jsonl
+local-test.jsonl
+all-items.json
+flagged-items.json

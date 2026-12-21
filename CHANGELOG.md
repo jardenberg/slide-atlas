@@ -2,6 +2,19 @@
 
 All notable changes to Slide Atlas. Newest first. Versions follow semantic versioning; 0.x is an early beta: it works, but expect changes.
 
+## 0.6.0 — 2026-12-21
+
+AI descriptions of every slide, and search by meaning.
+
+- Every slide page has a description by AI, labelled inferred · AI: what the slide says and shows, its point, the picture, its kind, topics, and the names and logos seen, plus what was unclear. It says which model wrote it, when, and from what. Topics and names link to a search of the descriptions.
+- Search finds words in the descriptions too. Slides that match only there are listed after the slides that have your words, marked "in the AI description" with the description on the card. "Search in" has a new choice: AI description. Every card shows its description when you point at it.
+- Match by meaning: a new switch next to the search box. Your words are compared with each slide's description and text by a local embedding model (bge-m3, which reads Swedish and English) in LM Studio, on this Mac, so a Swedish search finds English slides on the same subject and the other way round. Cards show how close each slide is. Without LM Studio, search falls back to words and says why.
+- "Close in meaning" on each slide page: the twelve slides nearest in meaning, often the same subject in another deck, design or language.
+- The descriptions live in their own database (db/ai.sqlite), so a rebuild never loses them. `rebuild.sh` loads new descriptions and embeds new or changed ones when LM Studio is open; `python3 -I atlas/ai.py` does it on its own.
+- The describing tool, `captions/caption.py`, is included: it sends slides to the Claude API and runs only when you start it, with a hard cost cap. In the archive it was built on, 6,405 slides were described by Claude Sonnet 5.5 for about 36 US dollars (Message Batches API). Where a description named something found only in the deck's file name, the slide was described again without it (842 slides), and that version is shown.
+- About page: how many slides have a description and an embedding, by which model, and what was sent where.
+- New settings: `SLIDE_ATLAS_LMSTUDIO` and `SLIDE_ATLAS_EMBED_MODEL`.
+
 ## 0.5.1 — 2026-12-20
 
 Fixes from a review of the decision cards, before the deck cards are answered in earnest.

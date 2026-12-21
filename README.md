@@ -2,9 +2,9 @@
 
 A local, searchable archive of every slide you have presented. Slide Atlas finds the PowerPoint decks on your Mac, breaks them into single slides, and shows each slide's versions, the decks it appeared in, and when. Every fact is labelled with how it is known.
 
-It runs only on your Mac. Nothing is uploaded, and your original files are never changed.
+It runs on your Mac and your original files are never changed. Nothing is uploaded, except by one optional tool you start by hand: AI descriptions of the slides, made with the Claude API. Search by meaning runs locally.
 
-**Status: a first MVP (0.5).** Built to explore the idea and get an early version out; it works, but expect rough edges. See [Status and roadmap](#status-and-roadmap).
+**Status: a first MVP (0.6).** Built to explore the idea and get an early version out; it works, but expect rough edges. See [Status and roadmap](#status-and-roadmap).
 
 ![A decision card in Slide Atlas: fifteen looks of one slide, with the evidence and what yes and no mean](docs/decision-cards.webp)
 
@@ -19,6 +19,8 @@ It runs only on your Mac. Nothing is uploaded, and your original files are never
 - **Families, decided by you.** Slide Atlas suggests which versions are one slide (the same words, an edited version, or the same slide in another language). You confirm or reject each suggestion on a decision card at `/review`, with the evidence and the effect of each answer shown.
 - **Your decks first.** Search shows slides from your own decks by default; one tick adds everyone else's. Whose deck it is comes from an estimate (author fields, your name on the slides, slides shared with your decks), and cards ask you about the unclear ones.
 - **Language.** Each slide's language is guessed from its words and can be corrected.
+- **AI descriptions (optional).** A description of each slide written by AI from its picture, text and notes: its point, the picture, its kind, topics, and the names and logos seen. Search finds words in them too, so pictures and short slides become findable. Labelled inferred · AI. See [AI descriptions and search by meaning](#ai-descriptions-and-search-by-meaning).
+- **Search by meaning (optional).** A local model in LM Studio compares your words with each slide's description and text, so a Swedish search finds English slides on the same subject. Each slide page lists the slides closest in meaning.
 
 ### Labels
 
@@ -35,6 +37,8 @@ It runs only on your Mac. Nothing is uploaded, and your original files are never
 - Python 3.9 or newer as `python3`. Apple's command line tools include one: `xcode-select --install`. Only the standard library is used.
 - Rust 1.92 or newer to build the extractor once, for example from [rustup.rs](https://rustup.rs) (`rustup update stable` for an older one), plus Apple's command line tools for its C parts.
 - Optional: Microsoft PowerPoint. Its bundled fonts make previews closer to the original.
+- Optional, for search by meaning: [LM Studio](https://lmstudio.ai) with the bge-m3 embedding model.
+- Optional, for AI descriptions: an Anthropic API account and Anthropic's Python SDK.
 
 ## Install and run
 
@@ -68,6 +72,8 @@ All settings are optional. Put them in `local.env` next to the scripts (copy `lo
 | `SLIDE_ATLAS_TITLE` | `Slide Atlas` | Name in the header. |
 | `SLIDE_ATLAS_ROOTS` | everything Spotlight knows, plus Desktop, Documents, Downloads | Look for decks only in these folders, separated by `:`. |
 | `SLIDE_ATLAS_EXCLUDE` | none | Folders to skip, separated by `:`. The data folder and the app folder are always skipped. |
+| `SLIDE_ATLAS_LMSTUDIO` | `http://127.0.0.1:1234` | LM Studio's local server, for search by meaning. |
+| `SLIDE_ATLAS_EMBED_MODEL` | `text-embedding-bge-m3` | The embedding model in LM Studio. Changing it means embedding every slide again. |
 
 Folder paths may start with `~`; a relative path is taken from the app folder.
 
@@ -75,9 +81,33 @@ Folder paths may start with `~`; a relative path is taken from the app folder.
 
 Your decisions are kept apart from the database, in `decisions.jsonl` in the data folder. It is append-only: undo adds a line instead of removing one. Decisions are keyed by slide fingerprints, so they survive every rebuild, and `rebuild.sh` keeps a dated copy in `backups/` before each build. The format is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
+## AI descriptions and search by meaning
+
+Both are optional. Without them, Slide Atlas works as before.
+
+**Descriptions** are made by `captions/caption.py`, which sends each slide's picture (1600×900), title, text, alt text, speaker notes (cut at 2,000 characters), deck name and date to the Claude API, and appends the answers to `captions/captions.jsonl` in the data folder. It runs only when you start it, in its own Python environment, and never sends a request that could take the total over the cost cap you give it. A slide already described with the same model and prompt is skipped, so running it again only costs for new slides.
+
+```bash
+python3 -m venv .venv-captions && .venv-captions/bin/pip install anthropic
+ant auth login        # or set ANTHROPIC_API_KEY
+[ -f local.env ] && { set -a; source local.env; set +a; }
+export SLIDE_ATLAS_DATA="${SLIDE_ATLAS_DATA:-$HOME/.local/share/slide-atlas/data}"
+mkdir -p "$SLIDE_ATLAS_DATA/captions"
+python3 -I captions/sample.py 0 > "$SLIDE_ATLAS_DATA/captions/all-items.json"     # every slide, your own decks first
+.venv-captions/bin/python captions/caption.py estimate "$SLIDE_ATLAS_DATA/captions/all-items.json" --models sonnet
+.venv-captions/bin/python captions/caption.py batch "$SLIDE_ATLAS_DATA/captions/all-items.json" --models sonnet --cap 40 --run all
+python3 -I atlas/ai.py   # load them into the app
+```
+
+`batch` uses the Message Batches API: half price, results within hours, and a stopped run picks up where it was with the same `--run` name. In the archive it was built on, 6,405 slides cost about 32 US dollars with Claude Sonnet 5.5, about half a cent a slide. `captions/check.py` lists names a description took from the deck's file name rather than the slide; `--no-deck` describes those slides again without the file name, and the app shows that version.
+
+**Search by meaning** needs [LM Studio](https://lmstudio.ai) with its local server on and the bge-m3 embedding model downloaded (search for "bge-m3" in LM Studio; about 600 MB). `python3 -I atlas/ai.py` embeds every description with it, about 3 minutes for 6,400 slides, and `rebuild.sh` embeds new or changed ones. A search sends your words to LM Studio on this Mac, never further. When LM Studio is not running, search by meaning falls back to word search and says so.
+
+Descriptions and embeddings are kept in `db/ai.sqlite` in the data folder, apart from the slide database, so a rebuild never loses them.
+
 ## Privacy and safety
 
-- Everything stays on your Mac. The app makes no network requests.
+- Everything stays on your Mac, except what you send yourself with the optional description tool (see above). The app itself makes no network requests beyond LM Studio on your own Mac, for search by meaning.
 - The web app listens on 127.0.0.1 and only answers requests addressed to this machine. It has no login, so if you start it on a network address (`./run.sh 8765 --host <address>`), anyone who can reach that address can see every slide and record decisions.
 - Original files are only read, never opened in an editor or changed.
 - Online-only cloud files are detected from the file system and never read, so they are never downloaded.
@@ -85,7 +115,8 @@ Your decisions are kept apart from the database, in `decisions.jsonl` in the dat
 
 ## Layout
 
-- `atlas/`: Python (standard library only): `inventory.py` finds and copies decks, `build_db.py` builds the SQLite database, `server.py` is the web app, `lang.py` guesses languages, `families.py` finds identical-looking copies and suggests families, `decisions.py` reads your decisions, `settings.py` reads the settings, `version.py` holds the version.
+- `atlas/`: Python (standard library only): `inventory.py` finds and copies decks, `build_db.py` builds the SQLite database, `server.py` is the web app, `lang.py` guesses languages, `families.py` finds identical-looking copies and suggests families, `decisions.py` reads your decisions, `ai.py` loads the AI descriptions and embeddings, `settings.py` reads the settings, `version.py` holds the version.
+- `captions/`: the optional description tool (`caption.py`, which needs Anthropic's SDK), the slide list it reads (`sample.py`), a check for names taken from file names (`check.py`), and the tools used to compare models.
 - `atlas-pptx/`: Rust extractor for text, notes, metadata, charts, SmartArt, media and previews.
 - `vendor/slideflow-core/`: the PowerPoint engine, vendored and pinned (see [vendor/VENDORED.md](vendor/VENDORED.md)).
 - `docs/DECISIONS.md`: the format of your decisions file.
@@ -112,6 +143,7 @@ The working rule so far: get a version working, use it for real, then fix in bat
 - **0.4.0** Your names and folders moved into settings, so anyone with a Mac can run it. First public release.
 - **0.5.0** Your own decks told apart from everyone else's: search shows yours by default, and cards ask about the unclear ones.
 - **0.5.1** Fixes from a review of the decision cards: safer keys and undo, one box per same-name deck, and a decision file that survives damage.
+- **0.6.0** AI descriptions of every slide (Claude Sonnet 5.5, chosen after a blind comparison with Claude Haiku 5.5 and two local models), searchable by word, and search by meaning with a local model (bge-m3 in LM Studio).
 
 Details in [CHANGELOG.md](CHANGELOG.md).
 
@@ -124,8 +156,8 @@ I am using it for my own work: finding slides, reviewing the decision cards, and
 Which comes first is decided after real use. Building decks is the main reason Slide Atlas exists, so it weighs most.
 
 - **Build a new deck from chosen slides.** Collect slides while searching, then have AI reflow their content into your own current template, rather than copying old styling. The source of each slide goes into the speaker notes. The content this needs is already stored: text, notes, alt text, images and chart data.
-- **AI captions, as an option.** A short caption and a one-line claim for each slide, so pictures and short slides become findable, plus lists of the people quoted and the brands and models shown. The same step finds translations that share no words, such as "Möjligheter" and "Opportunities". This sends slides to an AI service, so it will be switched off by default, say exactly what leaves your Mac, and have a cost cap. Today nothing leaves your Mac.
-- **Search by meaning.** A language model that runs locally, for Swedish and English, so a search finds slides that say the same thing in other words.
+- **Translations and families from meaning.** Use the descriptions and embeddings to suggest translations that share no words, such as "Möjligheter" and "Opportunities", as decision cards.
+- **Describe new slides automatically.** Today the description tool is run by hand after a rebuild.
 - **More formats.** Keynote (through Keynote's own export), decks that exist only as PDF, Google Slides (read-only), and old .ppt files from PowerPoint 97–2003.
 - **More places.** Online-only cloud files fetched on request, newest first and within limits, instead of skipped. Later, read-only access to Dropbox, OneDrive, SharePoint and Google Drive, old backup disks and archives.
 - **On stage.** Find the slide that answers an audience question in seconds, from a phone on your own private network, with an offline pack of starred slides.
@@ -146,7 +178,7 @@ Which comes first is decided after real use. Building decks is the main reason S
 - Every fact says how it is known: observed, derived, inferred or confirmed.
 - Your original files are never opened in an editor or changed, and online-only files are never downloaded without asking.
 - You decide. Other people's material is catalogued and flagged, never hidden or blocked.
-- It runs on your own Mac. Nothing leaves it unless you switch on a feature that says so.
+- It runs on your own Mac. Nothing leaves it unless you start a tool that says so.
 
 ## Why, and thanks
 

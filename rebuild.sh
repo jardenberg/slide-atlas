@@ -43,3 +43,8 @@ if [[ -s "$DATA/decisions.jsonl" ]]; then
   cp -p "$DATA/decisions.jsonl" "$F"
 fi
 cd "$APP/atlas" && python3 -I -c "import sys,runpy; sys.path.insert(0,'.'); sys.argv=['build_db.py','--data',sys.argv[1],'--run',sys.argv[2]]; runpy.run_path('build_db.py', run_name='__main__')" "$DATA" "$RUN"
+# AI descriptions and search by meaning: load captions/captions.jsonl (if any) into db/ai.sqlite and embed
+# new or changed ones with LM Studio. Never stops the rebuild: without LM Studio, word search still works.
+if [[ -s "$DATA/captions/captions.jsonl" ]]; then
+  python3 -I "$APP/atlas/ai.py" --data "$DATA" || echo "AI descriptions were not updated; the archive itself is rebuilt." >&2
+fi
