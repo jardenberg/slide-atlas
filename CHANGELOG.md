@@ -2,6 +2,23 @@
 
 All notable changes to Slide Atlas. Newest first. Versions follow semantic versioning; 0.x is an early beta: it works, but expect changes.
 
+## 0.8.0 — 2026-12-21
+
+Lightboards and export packs for building new decks, a fact check with Claude, stars and retirement, and a calmer search page.
+
+- Lightboards: point at any slide in search results, on a deck page or on a slide page and press "+" (or `B` on a slide page) to collect it on a lightboard for a new deck. The lightboard in use is shown at the top right; the Lightboards page lists them all and makes new ones. On a lightboard: drag slides into order or use the arrows, add sections, pick which look of a confirmed slide to use, write a note per slide and a brief for the deck, and show the slides full screen with the arrow keys. A deleted lightboard is moved to `boards/deleted/` in the data folder, never erased.
+- Export pack: one new folder per export (`~/Documents/Slide Atlas exports` by default, never over an earlier one) with `brief.md` (the brief, then each slide in order: its source deck, slide number, date and original file, your note, its AI description, text, speaker notes, images, chart data and what to check), the slide pictures, the original images at full size from the stored deck copy, chart data as CSV (read from the chart in the stored deck copy, so each value stays on its own category even when a series has gaps), `manifest.json` for programs, `fact-check.md`, a copy of your template when one is set, and a README with a prompt to paste into Claude to build the deck in your template, with each slide's source in its speaker notes.
+- Fact check with Claude: "Check facts with Claude" on a lightboard sends each slide's picture, text, speaker notes, AI description and deck date to Claude (Sonnet 5.5 by default), five slides per request, side by side. It lists figures, years, names, quotes and old client footers to check before use, marked "check" or "verify", on the lightboard and in the export. Answers are kept, so only new slides are checked next time. About a cent a slide.
+- Stars and retirement: star a slide (`S` on its page) or retire it with a reason. A mark covers every version of the slide. Retired slides are left out of search unless "include retired slides" is ticked; "starred only" finds the starred ones. Both are decisions (`mark` in `decisions.jsonl`), shown on the slide page and in the history, and can be undone.
+- A calmer search page: the search box and one row (Words or Meaning, Only mine, Filters). Search in, language, starred, retired, hidden slides and every copy are under Filters, which shows how many are on. The numbers about the archive moved to the About page, and the explanations of a result list behind "how?".
+- Calmer cards: picture, title, years, decks and looks, a star, and one line on why the slide is there. The labelled facts are on the slide page. The results line counts the slides shown, and the versions behind them when they differ.
+- Keys: `?` lists them on any page, and `/` goes to the search box from any page, also after using a filter. "(press / to focus)" is gone from the search box.
+- A page on another website can no longer start a paid search by meaning in the app: such requests search by words.
+- New settings: export folder, deck template and fact-check model.
+- `online.py`: a question to Claude may include pictures.
+
+Upgrade: pull and restart `./run.sh`. No rebuild is needed.
+
 ## 0.7.0 — 2026-12-21
 
 Search by meaning with Claude, a settings page, and no more "unknown" languages.

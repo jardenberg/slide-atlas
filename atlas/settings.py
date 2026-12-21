@@ -60,6 +60,15 @@ SETTINGS = [
      "Used when the service is lmstudio, and when ai.py embeds descriptions for “Close in meaning”.", "now"),
     ("EMBED_MODEL", "SLIDE_ATLAS_EMBED_MODEL", "text", "text-embedding-bge-m3", "Search by meaning",
      "LM Studio embedding model", "A different model means embedding every slide again.", "embed"),
+    ("EXPORT_DIR", "SLIDE_ATLAS_EXPORTS", "text", "~/Documents/Slide Atlas exports", "Lightboards", "Export folder",
+     "Where export packs are written, one folder per export.", "now"),
+    ("TEMPLATE", "SLIDE_ATLAS_TEMPLATE", "text", "", "Lightboards", "Deck template",
+     "A .potx or .pptx file. Export packs include a copy and ask the AI to build the new deck in it. "
+     "Empty: the pack names no template.", "now"),
+    ("FACTCHECK_MODEL", "SLIDE_ATLAS_FACTCHECK_MODEL", "choice:claude-sonnet-5-5|claude-opus-5-5|claude-haiku-5-5",
+     "claude-sonnet-5-5", "Lightboards", "Fact-check model",
+     "The Claude model that reads a lightboard's slides (picture, text, notes) and lists figures, years and "
+     "claims to check before use. Sonnet 5.5: about a cent a slide, 20 cents for a 20-slide board; Haiku 5.5 is about 20 times cheaper but misses more.", "now"),
     ("OWNER", "SLIDE_ATLAS_OWNER", "text", None, "Archive", "Your names",
      "Name parts, separated by commas or spaces, that mark a deck as yours when they appear in its author or "
      "last-editor field. Empty: the words of this Mac account's full name.", "rebuild"),

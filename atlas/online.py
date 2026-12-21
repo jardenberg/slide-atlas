@@ -98,11 +98,15 @@ def _log(what: str, model: str, msg, ms: int) -> float:
     return cost
 
 
-def ask_json(what: str, system: str, user: str, schema: dict, max_tokens: int, model: str | None = None) -> tuple[dict, dict]:
-    """One question to Claude with a JSON answer; returns (answer, call facts)."""
+def ask_json(what: str, system: str, user, schema: dict, max_tokens: int, model: str | None = None,
+             effort: str = "low", timeout: float | None = None) -> tuple[dict, dict]:
+    """One question to Claude with a JSON answer; returns (answer, call facts).
+    user: the question as text, or a list of content blocks (text and images)."""
     model = model or settings.CLAUDE_MODEL
     kw = dict(model=model, max_tokens=max_tokens, system=system, messages=[{"role": "user", "content": user}],
-              output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}})
+              output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}})
+    if timeout:
+        kw["timeout"] = timeout
     if model.startswith("claude-haiku"):
         kw["thinking"] = {"type": "disabled"}   # a lookup, not a puzzle: answer at once
     else:
@@ -135,7 +139,7 @@ def ask_json(what: str, system: str, user: str, schema: dict, max_tokens: int, m
     cost = _log(what, model, msg, ms)
     facts = {"model": model, "served_by": getattr(msg, "model", model), "ms": ms, "cost_usd": cost}
     if msg.stop_reason == "refusal":
-        raise Unavailable("Claude declined this search")
+        raise Unavailable("Claude declined to answer")
     if msg.stop_reason == "max_tokens":
         raise Unavailable("Claude's answer was cut off")
     text = next((b.text for b in msg.content if b.type == "text"), "")
@@ -223,7 +227,8 @@ def pick(q: str, intent: str, cands: list[dict]) -> tuple[list[tuple[int, str]],
 
 
 def month_spend() -> tuple[int, float]:
-    """(searches, US dollars) this calendar month, from the usage log."""
+    """(searches, US dollars) this calendar month, from the usage log. The
+    cost covers every call: searches, fact checks and tests."""
     n, usd = 0, 0.0
     month = dt.date.today().isoformat()[:7]
     try:

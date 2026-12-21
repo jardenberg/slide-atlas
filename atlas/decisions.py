@@ -21,7 +21,8 @@ import unicodedata
 from pathlib import Path
 
 FORMAT = 1
-OPS = {"rule", "family", "different", "prefer", "undo", "lang", "owner"}
+OPS = {"rule", "family", "different", "prefer", "undo", "lang", "owner", "mark"}
+MARKS = {"star": "starred", "retire": "retired", "none": "no mark"}
 OWNER = {"mine": "yours", "others": "someone else’s", "mixed": "mixed: yours and someone else’s"}
 LANGS = {"sv": "Swedish", "en": "English", "da": "Danish", "no": "Norwegian", "de": "German", "fi": "Finnish",
          "fr": "French", "es": "Spanish", "nl": "Dutch", "mixed": "Mixed", "other": "Other", "none": "No words"}
@@ -51,6 +52,7 @@ class State:
         self.confirmed_at: dict[str, str] = {}
         self.lang: dict[str, str] = {}
         self.owner: dict[str, str] = {}     # deck sha -> mine / others / mixed
+        self.mark: dict[str, tuple] = {}    # vid -> (order, star / retire / none, at, note)
         self.stamp = None
 
 
@@ -88,7 +90,7 @@ def load(path: Path) -> State:
     for e in s.events:
         if e["op"] == "undo" and s.by_id.get(e.get("ref"), {}).get("op") not in (None, "undo"):
             s.undone.add(e["ref"])
-    for e in s.events:
+    for n, e in enumerate(s.events):
         if e["id"] in s.undone or e["op"] == "undo":
             continue
         op = e["op"]
@@ -132,6 +134,9 @@ def load(path: Path) -> State:
         elif op == "owner":
             for d in e.get("decks", []):
                 s.owner[d] = e.get("value")
+        elif op == "mark":
+            for v in e.get("in", []):
+                s.mark[v] = (n, e.get("value"), e.get("at", ""), e.get("note") or "")
     _cache[key] = s
     return s
 
@@ -152,8 +157,8 @@ def well_formed(e) -> bool:
         return False
     if ("basis" in e and not isinstance(e["basis"], dict)) or ("at" in e and not isinstance(e["at"], str)):
         return False
-    return all(e.get(k) is None or isinstance(e[k], str) for k in ("fam", "go", "vid", "ref", "name", "lang", "value")
-               if k != "value" or e["op"] == "owner")
+    return all(e.get(k) is None or isinstance(e[k], str) for k in ("fam", "go", "vid", "ref", "name", "lang", "value", "note")
+               if k != "value" or e["op"] in ("owner", "mark"))
 
 
 def append(path: Path, event: dict) -> None:
@@ -186,7 +191,7 @@ def make_event(body: dict, state: State, conn: sqlite3.Connection, app: str) -> 
     version named, where it was found (deck hash and slide number)."""
     e = {"v": FORMAT, "id": secrets.token_hex(6), "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
          "op": body["op"]}
-    for k in ("name", "value", "fam", "in", "out", "go", "groups", "vid", "ref", "src", "basis", "lang", "decks", "names"):
+    for k in ("name", "value", "fam", "in", "out", "go", "groups", "vid", "ref", "src", "basis", "lang", "decks", "names", "note"):
         if k in body:
             e[k] = body[k]
     if e["op"] == "family" and not e.get("fam"):
@@ -253,6 +258,11 @@ def validate(body, state: State, conn: sqlite3.Connection) -> str | None:
         marks = ",".join("?" * len(decks))
         if conn.execute(f"SELECT count(*) FROM decks WHERE sha IN ({marks})", decks).fetchone()[0] != len(set(decks)):
             return "some decks are not in this build"
+    elif op == "mark":
+        if body.get("value") not in MARKS or not body.get("in"):
+            return "unknown mark"
+        if body.get("note") is not None and not (isinstance(body["note"], str) and len(body["note"]) <= 500):
+            return "the note must be text, at most 500 characters"
     elif op == "undo":
         ref = state.by_id.get(body.get("ref"))
         if not ref or ref["op"] == "undo" or ref["id"] in state.undone:
@@ -503,6 +513,25 @@ class Model:
                 return self.s.lang[x], "confirmed", "you set it for an identical-looking copy"
         lg, how, basis = self.i.lang.get(vid, (None, "none", ""))
         return lg, "inferred", basis
+
+    def marks(self) -> dict[str, tuple[str, str, str]]:
+        """Starred and retired slides: vid -> (star / retire, at, note). A mark
+        on any version of a slide (a confirmed family, or identical copies
+        counted as one) covers all its versions; the newest mark wins."""
+        if getattr(self, "_marks", None) is not None and self._marks_stamp == self.s.stamp:
+            return self._marks
+        out = {}
+        for key in {self.group_key(v) for v in self.s.mark if v in self.i.v}:
+            vids = self.group_vids(key)
+            newest = max((self.s.mark[x] for x in vids if x in self.s.mark), key=lambda t: t[0])
+            if newest[1] in ("star", "retire"):
+                for x in vids:
+                    out[x] = newest[1:]
+        self._marks, self._marks_stamp = out, self.s.stamp
+        return out
+
+    def mark(self, vid: str) -> tuple[str, str, str] | None:
+        return self.marks().get(vid)
 
     def group_vids(self, key: tuple[str, str]) -> list[str]:
         kind, k = key

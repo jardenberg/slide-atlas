@@ -27,7 +27,7 @@ One JSON object per line, UTF-8. Every line has:
 | `v` | format version, `1` |
 | `id` | random event id (12 hex) |
 | `at` | local time with offset, ISO 8601 |
-| `op` | `rule`, `family`, `different`, `prefer`, `lang`, `owner` or `undo` |
+| `op` | `rule`, `family`, `different`, `prefer`, `lang`, `owner`, `mark` or `undo` |
 | `loc` | for every slide named: `deck sha256:slide number` where it was found, so a decision can be read without the database |
 | `app` | app version that wrote the line |
 | `basis` | optional: what the decision was based on (card kind, suggestion links and scores, thresholds) |
@@ -40,6 +40,7 @@ Operations:
 - `prefer`: `fam`, `vid`: the go-to version of a family.
 - `lang`: `in` (versions, normally one look), `lang` (`sv`, `en`, `da`, `no`, `de`, `fi`, `fr`, `es`, `nl`, `mixed`, `other` or `none`): the language of their text. The latest line wins. `basis` records the guess it replaced.
 - `owner`: `decks` (deck sha256 fingerprints), `value` (`mine`, `others` or `mixed`), `names` (each deck's file name when decided, so the line can be read without the database). Whose deck it is; the latest line for a deck wins. `basis` records the estimate and its reasons. A decision follows the exact file: an edited and re-saved deck is a new file and gets its own estimate and card.
+- `mark`: `in` (the versions of one slide: its family, or its identical-looking copies when they count as one), `value` (`star`, `retire` or `none`), optional `note` (why, at most 500 characters). A mark on any version covers every version of that slide; the newest mark wins, and `none` takes a star or retirement off. Retired slides are left out of search unless asked for. From 0.8.0.
 - `undo`: `ref`, the id of an earlier line, which then no longer counts. Undoing an undo is not supported; decide again instead.
 
 Lines with a higher `v`, an unknown `op` or broken JSON are skipped and counted on the About page. Decisions about versions that are not in the current build are kept and apply again when those decks return.

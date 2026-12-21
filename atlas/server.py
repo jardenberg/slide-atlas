@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import subprocess
 import datetime as dt
 import html
 import json
@@ -24,6 +25,7 @@ from version import VERSION  # noqa: E402
 import ai as AI  # noqa: E402
 import online as ONLINE  # noqa: E402
 import decisions as D  # noqa: E402
+import boards as B  # noqa: E402
 import settings  # noqa: E402
 
 APP_DIR = Path(__file__).resolve().parent.parent
@@ -173,20 +175,110 @@ h1{font-size:30px;margin:0 0 6px}h2{font-size:15px;text-transform:uppercase;lett
 .set .help{grid-column:2;font-size:12px;color:var(--mut)}.set .src{grid-column:2;font-size:12px}
 .set .changed{border-color:#8a6420 !important}
 .desc div{margin:3px 0;font-size:14px}.desc .k{color:var(--mut)}.desc a{border-color:#5a4520}
+header .chip{margin-left:auto;font-size:13px;color:var(--mut);border:1px solid var(--line);padding:3px 10px}header .chip:hover{color:var(--fg);border-color:var(--red)}
+.cw{position:relative}.cw .pin{position:absolute;top:6px;right:6px;width:28px;height:28px;display:none;background:#000c;color:var(--fg);border:1px solid #555;font:inherit;font-size:18px;line-height:24px;cursor:pointer;padding:0}
+.cw:hover .pin,.cw .pin:focus{display:block}.cw .pin.on{display:block;background:var(--red);border-color:var(--red);font-size:14px}
+.card .sub{font-size:12px;color:var(--mut)}.star{color:#ffd34d}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;color:var(--mut);font-size:14px;margin:10px 2px 16px}
+.seg{display:inline-flex;border:1px solid var(--line)}.seg label{padding:3px 12px;cursor:pointer}.seg input{display:none}
+.seg label:has(input:checked){background:#1d1d1d;color:var(--fg);box-shadow:inset 0 -2px 0 var(--red)}
+details.filters{position:relative}details.filters summary{cursor:pointer;list-style:none;border:1px solid var(--line);padding:3px 12px}
+details.filters summary::-webkit-details-marker{display:none}details.filters[open] summary{color:var(--fg)}
+details.filters .panel{position:absolute;z-index:5;top:34px;left:0;min-width:520px;background:#0b0b0b;border:1px solid var(--line);padding:12px 14px}
+details.filters .panel div{margin:6px 0}details.filters .panel label{margin-right:14px}
+details.filters select{background:#0a0a0a;color:inherit;border:1px solid var(--line);font:inherit;padding:2px 6px}
+.rhead{grid-column:1/-1;margin:0;font-size:13px;color:var(--mut)}.rhead details{display:inline}.rhead summary{display:inline;cursor:pointer;color:var(--mut);border-bottom:1px dotted #555}
+.rhead .more p{margin:6px 0}
+.keyhelp{position:fixed;inset:0;background:#000b;z-index:20;display:flex;align-items:center;justify-content:center}.keyhelp[hidden]{display:none}
+.keyhelp>div{background:#0b0b0b;border:1px solid var(--line);border-top:2px solid var(--red);padding:18px 22px;min-width:420px}
+.keyhelp td:first-child{color:var(--fg);white-space:nowrap;font-weight:700}
+.mark{border:1px solid var(--line);border-left:3px solid #ffd34d;padding:6px 12px;margin:10px 0}.mark.ret{border-left-color:#8a6420}
+.brow{display:grid;grid-template-columns:36px 300px minmax(0,1fr) auto;gap:14px;align-items:start;border-top:1px solid var(--line);padding:12px 0}
+.brow img{width:100%;aspect-ratio:16/9;object-fit:contain;background:#111;display:block}.brow .n{font-size:22px;color:var(--red);text-align:right}
+.brow textarea,.bbrief{width:100%;background:#0a0a0a;color:inherit;border:1px solid var(--line);font:inherit;font-size:14px;padding:6px 8px;resize:vertical}
+.brow .acts{display:flex;flex-direction:column;gap:4px}.brow.sec{grid-template-columns:36px minmax(0,1fr) auto;border-top:2px solid var(--red)}
+.brow.sec input{background:transparent;border:0;border-bottom:1px solid var(--line);color:var(--fg);font:inherit;font-size:20px;width:100%}
+.brow[draggable=true]{cursor:grab}.brow.drag{opacity:.4}.brow.over{box-shadow:0 -3px 0 var(--red)}
+.checks{border-left:3px solid #ffbf5f;padding:4px 10px;margin-top:8px;font-size:13px}.checks li{margin:3px 0}
+.looks{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}.looks button{padding:0;border:1px solid var(--line);background:#111;cursor:pointer;width:120px}
+.looks button img{width:100%;display:block;aspect-ratio:16/9;object-fit:contain}.looks button.cur{border-color:var(--red)}
+.bname{font-size:30px;font-weight:700;background:transparent;border:0;border-bottom:1px solid var(--line);color:var(--fg);width:100%;font-family:inherit}
+.show{position:fixed;inset:0;background:#000;display:flex;align-items:center;justify-content:center}.show img{max-width:100vw;max-height:100vh}
+.show .no{position:fixed;bottom:10px;right:16px;color:#555;font-size:13px}
 """
+
+
+KEY_HELP = """<div id="keyhelp" class="keyhelp" hidden><div><b>Keys</b><table>
+<tr><td>/</td><td>Search, from any page</td></tr>
+<tr><td>Enter</td><td>Ask Claude, when Match is “meaning”</td></tr>
+<tr><td>F</td><td>Slide page: the slide full screen</td></tr>
+<tr><td>S</td><td>Slide page: star or unstar the slide</td></tr>
+<tr><td>B</td><td>Slide page: add the slide to the lightboard</td></tr>
+<tr><td>← →</td><td>Lightboard show: previous and next slide</td></tr>
+<tr><td>Y N 1–9 S U</td><td>Review: yes, no, tick looks, skip, undo</td></tr>
+<tr><td>?</td><td>Show or hide this list (Esc closes it)</td></tr></table>
+<p class="small muted">Point at a slide in any grid and press its “+” to add it to the lightboard.</p></div></div>"""
+
+PAGE_JS = """<script>
+function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})
+.then(r=>r.json().then(j=>r.ok?j:Promise.reject(j.error||('error '+r.status))))}
+function markPins(){document.querySelectorAll('[data-pin]').forEach(b=>{const on=ONB.has(b.dataset.pin);b.classList.toggle('on',on);
+b.textContent=on?'✓':'+';b.title=on?'On the lightboard: open it':'Add to the lightboard'})}
+function pin(vid){if(ONB.has(vid)){location.href='/b/'+BOARD;return Promise.resolve(false)}
+let go;if(BOARD)go=post('/api/board',{op:'add',id:BOARD,vid});else{const n=prompt('A name for your first lightboard (for example the client and date):');
+if(n===null)return Promise.resolve(false);go=post('/api/board',{op:'create',name:n,vid}).then(j=>{location.reload();return j})}
+return go.then(j=>{ONB.add(vid);const c=document.getElementById('chipn');if(c)c.textContent=j.n;markPins();return true})
+.catch(e=>{if(String(e).includes('already')){ONB.add(vid);markPins();return true}alert('Not added: '+e);return false})}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-pin]');if(b){e.preventDefault();e.stopPropagation();pin(b.dataset.pin)}});
+const KH=document.getElementById('keyhelp');
+document.addEventListener('keydown',e=>{if(e.metaKey||e.ctrlKey||e.altKey||e.target.isContentEditable)return;
+const typing=e.target.matches('textarea,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])');
+if(typing||(e.target.matches('select')&&e.key!=='/'))return;
+if(e.key==='Escape'&&!KH.hidden){KH.hidden=true}else if(e.key==='?'&&!document.getElementById('keys')){KH.hidden=!KH.hidden}
+else if(e.key==='/'){const q=document.getElementById('q');e.preventDefault();if(q){q.focus();q.select()}else location.href='/'}});
+KH.addEventListener('click',e=>{if(e.target===KH)KH.hidden=true});
+document.getElementById('keylink').addEventListener('click',e=>{e.preventDefault();KH.hidden=false});
+markPins();
+</script>"""
+
+
+def board_now() -> dict | None:
+    """The lightboard that “+” adds to."""
+    bid = B.current(DATA)
+    return B.load(DATA, bid) if bid else None
+
+
+def board_family(b: dict | None, m=None) -> list[str]:
+    """Every version of every slide on a lightboard, so a slide shows as on it
+    whichever of its looks or identical copies a page shows."""
+    vs = B.vids(b) if b else []
+    if not vs:
+        return []
+    try:
+        if m is None:
+            with contextlib.closing(conn()) as c:
+                m = model(c)
+        return sorted({x for v in vs for x in m.group_vids(m.group_key(v))} | set(vs))
+    except (sqlite3.Error, OSError, KeyError):
+        return vs
 
 
 def page(title: str, body: str) -> bytes:
     n = review_count()
     review = f'<a href="/review">Review{f" ({n})" if n else ""}</a>'
+    b = board_now()
+    chip = (f'<a class="chip" href="/b/{b["id"]}" title="The lightboard that “+” adds to">▣ {E(b["name"][:40])} · '
+            f'<span id="chipn">{len(B.slides(b))}</span></a>' if b else "")
+    boot = (f"<script>const BOARD={json.dumps(b['id'] if b else None)},"
+            f"ONB=new Set({json.dumps(board_family(b))});</script>")
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{E(title)} · {E(settings.TITLE)}</title>
 <style>{CSS}</style></head><body>
-<header><a class="brand" href="/">{E(settings.TITLE.upper())}</a><nav><a href="/">Search</a><a href="/decks">Decks</a>{review}<a href="/settings">Settings</a><a href="/about">About</a></nav></header>
+<header><a class="brand" href="/">{E(settings.TITLE.upper())}</a><nav><a href="/">Search</a><a href="/boards">Lightboards</a><a href="/decks">Decks</a>{review}<a href="/settings">Settings</a><a href="/about">About</a></nav>{chip}</header>
 <main>{body}</main>
-<footer>Slide Atlas v{VERSION} · <a href="/about#changelog">changelog</a> · local only · labels:
+<footer>Slide Atlas v{VERSION} · <a href="/about#changelog">changelog</a> · <a href="#" id="keylink">keys (?)</a> · local only · labels:
 {lab('observed')}{lab('derived')}{lab('inferred')}{lab('confirmed')}</footer>
-{ACT_JS}</body></html>""".encode()
+{KEY_HELP}{boot}{ACT_JS}{PAGE_JS}</body></html>""".encode()
 
 
 # ---------------------------------------------------------------------------
@@ -305,7 +397,7 @@ AI_MATCH = "v.vid IN (SELECT vid FROM ai.cfts WHERE cfts MATCH ?)"
 
 
 def search(c, q: str, hidden: bool, mine: bool, scope: str = "all", limit: int = LIMIT, every: bool = False,
-           lang: str = "", how: str = "words") -> dict:
+           lang: str = "", how: str = "words", star: bool = False, retired: bool = False) -> dict:
     toks = tokens(q)
     ai_ok = has_ai(c)
     if scope == "ai" and not ai_ok:
@@ -314,6 +406,13 @@ def search(c, q: str, hidden: bool, mine: bool, scope: str = "all", limit: int =
     where = []
     if not hidden:
         where.append("v.all_hidden = 0")
+    marks = model(c).marks()   # ids come from the build, checked hex, safe to inline
+    if not retired:
+        gone = [v for v, t in marks.items() if t[0] == "retire"]
+        if gone:
+            where.append("v.vid NOT IN (" + ",".join(f"'{x}'" for x in gone) + ")")
+    if star:
+        where.append("v.vid IN (" + (",".join(f"'{v}'" for v, t in marks.items() if t[0] == "star") or "''") + ")")
     if mine:
         m = model(c)
         if len(m.own_decks) < len(m.i.decks):   # deck shas are hex, safe to inline
@@ -581,10 +680,17 @@ FACE_SQL = ("SELECT v.*, s.thumb, s.body, s.deck_sha, d.name AS deck_name FROM v
             " JOIN decks d ON d.sha = s.deck_sha WHERE v.vid = ?")
 
 
+def dress(m, r: dict) -> dict:
+    """What a card shows besides the slide itself: language and your mark."""
+    r["lang"], r["lang_label"], _ = m.lang(r["vid"])
+    r["mark"] = (m.mark(r["vid"]) or (None,))[0]
+    return r
+
+
 def with_lang(c, rows: list[dict]) -> list[dict]:
     m = model(c)
     for r in rows:
-        r["lang"], r["lang_label"], _ = m.lang(r["vid"])
+        dress(m, r)
     return rows
 
 
@@ -611,7 +717,7 @@ def collapse(c, rows: list[dict], lang: str = "") -> list[dict]:
                 if x in r:
                     d[x] = r[x]
             sp = m.i.span(vids)
-            d["lang"], d["lang_label"], _ = m.lang(d["vid"])
+            dress(m, d)
             d["langs"] = sorted({m.lang(x)[0] for x in vids} - {None})
             d.update(n_decks=len(sp["decks"]), first_date=sp["first"], last_date=sp["last"], group=k[0],
                      n_versions=len(vids), n_looks=len({m.i.look_of[v] for v in vids}), matched=r["vid"])
@@ -622,46 +728,50 @@ def collapse(c, rows: list[dict], lang: str = "") -> list[dict]:
     return out
 
 
-def card(r: dict) -> str:
-    title = r.get("title") or (r.get("body") or "").split("\n")[0] or "(no text)"
-    dates = r.get("first_date") or "?"
-    if r.get("last_date") and r["last_date"] != r.get("first_date"):
-        dates += f" → {r['last_date']}"
-    planned = ""
-    if (r.get("first_date") or "") > today():
-        planned = ' <span class="warn">planned</span>'
-    elif (r.get("last_date") or "") > today():
-        planned = ' <span class="warn">latest use planned</span>'
-    part = ' · <span class="warn">word-part match</span>' if r.get("partial") else ""
-    if r.get("found") == "notes":
-        part += ' · <span class="warn">only in speaker notes</span>'
-    elif r.get("found") == "elsewhere":
-        part += ' · <span class="warn">not on the slide (deck name or notes)</span>'
-    elif r.get("found") == "ai":
-        part += ' · <span class="warn">in the AI description</span>'
-    elif r.get("found") == "meaning":
-        part += f' · <span title="Closeness in meaning, from about 0.3 (unrelated) to 1 (the same)">closeness {r["score"]:.2f}</span>'
-    elif r.get("found") == "claude":
-        part += ' · <span class="ok">picked by Claude</span>'
+def years(r: dict) -> str:
+    a, b = (r.get("first_date") or "")[:4], (r.get("last_date") or "")[:4]
+    if not a:
+        return "date unknown"
+    return a if not b or b == a else f"{a}–{b}"
 
-    if r.get("lang"):
-        more = [x for x in r.get("langs", []) if x != r["lang"]]
-        badge = "no words" if r["lang"] == "none" else r["lang"].upper()
-        more_b = "+".join(E(x.upper()) for x in more if x != "none")
-        part += (f' · <span title="Language of the slide text ({r.get("lang_label", "inferred")})">{E(badge)}'
-                 f'{"+" + more_b if more_b else ""}</span>')
-    if r.get("group") == "fam":
-        part += f' · <span class="ok">one slide, {plural(r["n_looks"], "look")}</span>{lab("confirmed")}'
-    elif r.get("group") == "look":
-        part += f' · {r["n_versions"]} identical copies{lab("derived")}'
-    img = f'<img loading="lazy" src="{R(r["thumb"])}" alt="">' if r.get("thumb") else '<img alt="">'
+
+def card(r: dict) -> str:
+    """A slide in a grid: picture, title, years and decks, and one line on why
+    it is here. The labelled facts are on the slide page."""
+    vid = E(r["vid"])
+    title = r.get("title") or (r.get("body") or "").split("\n")[0] or "(no text)"
+    sub = [years(r)]
+    if (r.get("first_date") or "") > today():
+        sub.append('<span class="warn">planned</span>')
+    elif (r.get("last_date") or "") > today():
+        sub.append('<span class="warn">latest use planned</span>')
+    sub.append(plural(r["n_decks"], "deck"))
+    if r.get("group") == "fam" and r.get("n_looks", 1) > 1:
+        sub.append(plural(r["n_looks"], "look"))
+    if r.get("mark") == "retire":
+        sub.append('<span class="warn">retired</span>')
+    star = '<span class="star" title="Starred by you">★</span> ' if r.get("mark") == "star" else ""
     cap = r.get("caption")
-    tip = f' title="{E(cap)} (AI description, inferred)"' if cap else ""
-    shown = (f'<div class="cap">{E(cap)}</div>' if cap and r.get("found") in ("ai", "meaning") else "")
+    why = ""
     if r.get("why"):
-        shown = f'<div class="why">{E(r["why"])}</div>' + shown
-    return (f'<a class="card" href="/v/{E(r["vid"])}"{tip}>{img}<div class="m"><div class="t">{E(title[:120])}</div>'
-            f'{r["n_decks"]} deck{"s" if r["n_decks"] != 1 else ""} · {E(dates)}{lab("inferred")}{planned}{part}{shown}</div></a>')
+        why = f'<div class="why">{E(r["why"])}</div>'
+    elif r.get("found") == "notes":
+        why = '<div class="why warn">only in the speaker notes</div>'
+    elif r.get("found") == "elsewhere":
+        why = '<div class="why warn">not on the slide: in the deck name or notes</div>'
+    elif r.get("partial"):
+        why = '<div class="why warn">your letters inside a longer word</div>'
+    elif r.get("found") == "ai" and cap:
+        why = f'<div class="cap">{E(cap)}</div>'
+    elif r.get("found") == "meaning":
+        why = (f'<div class="why" title="Closeness in meaning, from about 0.3 (unrelated) to 1 (the same)">closeness '
+               f'{r["score"]:.2f}</div>' + (f'<div class="cap">{E(cap)}</div>' if cap else ""))
+    tip = ((cap + " (AI description, inferred)\n") if cap else "") + \
+        "Years: earliest and latest dates of the decks it is in (inferred)."
+    img = f'<img loading="lazy" src="{R(r["thumb"])}" alt="">' if r.get("thumb") else '<img alt="">'
+    return (f'<div class="cw"><a class="card" href="/v/{vid}" title="{E(tip)}">{img}<div class="m">'
+            f'<div class="t">{star}{E(title[:120])}</div><div class="sub">{" · ".join(sub)}</div>{why}</div></a>'
+            f'<button class="pin" type="button" data-pin="{vid}">+</button></div>')
 
 
 def results_html(res: dict) -> str:
@@ -670,48 +780,57 @@ def results_html(res: dict) -> str:
     if res.get("note"):
         return f'<p class="muted">{E(res["note"])}</p>'
     n, total = res.get("listed", len(res["results"])), res["total"]
-    head = ""
+    shown = len(res["results"])
+    line, more, warn = [], [], ""
     if res.get("fallback"):
-        head += (f'<p class="small warn" style="grid-column:1/-1;margin:0">Search by meaning is not available: '
-                 f'{E(res["fallback"])}. Showing word matches instead.</p>')
-    if res.get("meaning"):
-        head += (f'<p class="small muted" style="grid-column:1/-1;margin:0">Closest in meaning first {ai_lab()}: your words are '
-                 f'compared with each slide’s AI description and text by {E(settings.EMBED_MODEL)} in LM Studio, on this Mac. '
-                 f'{plural(res["searched"], "slide")} searched'
-                 + (f'; {plural(res["unsearched"], "slide")} without an AI description left out' if res["unsearched"] else "")
-                 + '. Every slide gets a closeness, so the list never runs out: look at the numbers.</p>')
+        warn = (f'<p class="rhead warn">Search by meaning is not available: {E(res["fallback"])}. '
+                f'Showing word matches instead.</p>')
     cl = res.get("claude")
     if cl:
-        terms = ", ".join(cl["terms"][:24])
-        took = ("Answered before, so no new cost." if cl.get("cached")
-                else f'{cl["seconds"]} s, about ${cl["cost_usd"]:.4f}.')
         intent = cl["intent"].rstrip(". ")
-        head += (f'<p class="small muted" style="grid-column:1/-1;margin:0">Picked by {E(ONLINE.model_name(cl["model"]))} '
-                 f'{ai_lab()}, best first, for: <i>{E(intent)}</i>. It chose from {plural(cl["candidates"], "candidate slide")} '
-                 f'that have any of these words in their text or AI description: {E(terms)}. '
-                 f'Sent to Anthropic: your search, and each candidate’s title, AI description and some of its text.'
-                 f' <span title="time and cost of this search">{took}</span></p>')
+        line.append(f'Picked by {E(ONLINE.model_name(cl["model"]))} for <i>{E(intent)}</i>')
+        line.append("answered before, no new cost" if cl.get("cached") else f'{cl["seconds"]} s, about ${cl["cost_usd"]:.4f}')
+        more.append(f'Best first {ai_lab()}. Claude chose from {plural(cl["candidates"], "candidate slide")} that have '
+                    f'any of these words in their text or AI description: {E(", ".join(cl["terms"][:24]))}. Sent to '
+                    f'Anthropic: your search, and each candidate’s title, AI description and some of its text.')
+    elif res.get("meaning"):
+        line.append("Closest in meaning first")
+        more.append(f'{ai_lab()} Your words are compared with each slide’s AI description and text by '
+                    f'{E(settings.EMBED_MODEL)} in LM Studio, on this Mac. {plural(res["searched"], "slide")} searched'
+                    + (f'; {plural(res["unsearched"], "slide")} without an AI description left out' if res["unsearched"] else "")
+                    + '. Every slide gets a closeness, so the list never runs out: look at the numbers.')
+    if n:
+        head = plural(shown, "slide")
+        if total > n:
+            head = f"Showing {head} · {total} versions match"
+        elif n > shown:
+            head += f" · {n} versions"
+        line.insert(0, head)
     if total > n:
-        head += f'<p class="small muted" style="grid-column:1/-1;margin:0">Showing {n} of {total}. Add a word to narrow it.</p>'
+        more.append("Add a word to narrow the list.")
     if res.get("partial"):
         w, pt = res["words"], res["partial"]
         shown_parts = sum(1 for r in res["results"] if r.get("partial"))
         tail = "" if shown_parts == pt else (" Only the first are listed." if shown_parts else " They are not listed; add a word to narrow it.")
-        head += (f'<p class="small muted" style="grid-column:1/-1;margin:0">{w} {"slide has" if w == 1 else "slides have"} '
-                 f'your words as whole words or word beginnings. {pt} more {"has" if pt == 1 else "have"} '
-                 f'your letters inside longer words.{tail}</p>')
+        line.append(f'{pt} inside longer words')
+        more.append(f'{w} {"slide has" if w == 1 else "slides have"} your words as whole words or word beginnings. '
+                    f'{pt} more {"has" if pt == 1 else "have"} your letters inside longer words, listed after them.{tail}')
     if res.get("ai"):
-        head += (f'<p class="small muted" style="grid-column:1/-1;margin:0">{plural(res["ai"], "slide")} '
-                 f'{"matches" if res["ai"] == 1 else "match"} only through {"its" if res["ai"] == 1 else "their"} '
-                 f'AI description {ai_lab()}, listed after the slides that have your words.</p>')
+        line.append(f'{res["ai"]} only in the AI description')
+        more.append(f'{plural(res["ai"], "slide")} {"matches" if res["ai"] == 1 else "match"} only through '
+                    f'{"its" if res["ai"] == 1 else "their"} AI description {ai_lab()}, listed after the slides that have your words.')
     if res.get("capped"):
-        head += (f'<p class="small muted" style="grid-column:1/-1;margin:0">Only the first {MAX_TOKENS} words '
-                 f'of your search were used.</p>')
-    shown = len(res["results"])
+        more.append(f"Only the first {MAX_TOKENS} words of your search were used.")
     if n > shown:
-        head += (f'<p class="small muted" style="grid-column:1/-1;margin:0">{plural(shown, "card")} for {n} matching versions: '
-                 f'slides you confirmed as one, and identical copies if you said they count as one, are shown once. '
-                 f'Tick “show every copy” to list them all.</p>')
+        more.append(f'{plural(shown, "card")} for {n} matching versions: slides you confirmed as one, and identical copies '
+                    f'if you said they count as one, are shown once. Tick “show every copy” under Filters to list them all.')
+    more.append(f'Years on the cards are the earliest and latest dates of the decks a slide is in {lab("inferred")}. '
+                f'Point at a card for its AI description; press “+” to add it to the lightboard.')
+    head = warn
+    if line or more:
+        how = ('<details><summary>how?</summary><div class="more">' + "".join(f"<p>{x}</p>" for x in more)
+               + '</div></details>')
+        head += f'<div class="rhead">{" · ".join(line)} {how}</div>'
     if not n and cl:
         return head + ('<p class="muted">Claude found no slide that fits among the candidates. Try other words, '
                        'or Match: words.</p>')
@@ -726,8 +845,8 @@ def mine_note(c) -> str:
     ask = len(m.owner_cards())
     if not out:
         return ""
-    return (f'<span class="small muted">(leaves out {plural(out, "deck")}: someone else’s, or unclear'
-            + (f'; <a href="/review">{ask} to review</a>' if ask else '') + ")</span>")
+    return (f'leaves out {plural(out, "deck")}: someone else’s, or unclear'
+            + (f'; <a href="/review">{ask} to review</a>' if ask else '') + ".")
 
 
 def home(c, qs) -> bytes:
@@ -736,45 +855,53 @@ def home(c, qs) -> bytes:
     lg = lang_of_qs(qs)
     hw = how_of(qs)
     ai_ok = has_ai(c)
-    res = search(c, q, flag(qs, "hidden"), mine_flag(qs), scope_of(qs), every=flag(qs, "all"), lang=lg, how=hw)
+    res = search(c, q, flag(qs, "hidden"), mine_flag(qs), scope_of(qs), every=flag(qs, "all"), lang=lg, how=hw,
+                 star=flag(qs, "star"), retired=flag(qs, "retired"))
     sc = scope_of(qs)
     counts = json.loads(meta.get("lang_counts") or "{}")
-    langs = [("", "any")] + [(k, f"{lang_name(k)} ({n})") for k, n in counts.items() if n]
-    langs_html = " ".join(f'<label><input type="radio" name="lang" value="{E(k)}" {"checked" if k == lg else ""}> {E(v)}</label>'
-                          for k, v in langs)
+    langs = [("", "any language")] + [(k, f"{lang_name(k)} ({n})") for k, n in counts.items() if n]
+    lang_sel = "".join(f'<option value="{E(k)}" {"selected" if k == lg else ""}>{E(v)}</option>' for k, v in langs)
     scopes = " ".join(f'<label><input type="radio" name="in" value="{k}" {"checked" if k == sc else ""}> {E(v[0])}</label>'
                       for k, v in SCOPES.items() if k != "ai" or ai_ok)
-    hint = ("meaning asks Claude online to find slides on the same subject in other words or languages: press Enter, "
-            "and give it a few seconds" if settings.MEANING == "claude" else
-            "meaning finds slides on the same subject in other words or languages; it needs LM Studio running")
-    hows = (f'<div class="opts" id="how">Match: <label><input type="radio" name="how" value="words" {"checked" if hw == "words" else ""}> words</label> '
-            f'<label><input type="radio" name="how" value="meaning" {"checked" if hw == "meaning" else ""}> meaning {ai_lab()}</label> '
-            f'<span class="small muted">{E(hint)} (<a href="/settings">settings</a>)</span></div>'
-            if meaning_ready(c) else "")
-    n_ai = c.execute("SELECT count(*) FROM ai.captions").fetchone()[0] if ai_ok else 0
+    tip = ("Meaning asks Claude online to find slides on the same subject in other words or languages: type, then "
+           "press Enter, and give it a few seconds." if settings.MEANING == "claude" else
+           "Meaning finds slides on the same subject in other words or languages; it needs LM Studio running.")
+    seg = (f'<span class="seg" id="how" title="{E(tip)}"><label><input type="radio" name="how" value="words" '
+           f'{"checked" if hw == "words" else ""}>Words</label><label><input type="radio" name="how" value="meaning" '
+           f'{"checked" if hw == "meaning" else ""}>Meaning</label></span>' if meaning_ready(c) else "")
+    active = sum([bool(lg), sc != "all" and hw != "meaning", flag(qs, "star"), flag(qs, "retired"),
+                  flag(qs, "hidden"), flag(qs, "all")])
+    chk = lambda name, text: (f'<label><input type="checkbox" name="{name}" value="1" id="{name}" '
+                              f'{"checked" if flag(qs, name) else ""}> {text}</label>')
     body = f"""
-<form action="/" autocomplete="off" id="f"><input class="search" id="q" name="q" value="{E(q)}" placeholder="Find a slide…  (press / to focus)" autofocus>
-{hows}<div class="opts" id="scope" {'style="display:none"' if hw == "meaning" else ""}>Search in: {scopes}</div>
-<div class="opts" id="langs">Language {lab('inferred')}: {langs_html}</div>
-<div class="opts"><label><input type="hidden" name="mine" value="0"><input type="checkbox" name="mine" value="1" id="mine" {"checked" if mine_flag(qs) else ""}> only slides from your own decks</label> {mine_note(c)}
-<label><input type="checkbox" name="hidden" value="1" id="hidden" {"checked" if flag(qs, "hidden") else ""}> include slides hidden everywhere</label>
-<label><input type="checkbox" name="all" value="1" id="all" {"checked" if flag(qs, "all") else ""}> show every copy</label></div></form>
-<p class="stats">{plural(int(meta.get('decks') or 0), 'deck')} · {plural(int(meta.get('versions') or 0), 'unique slide')} {lab('derived')} · {plural(int(meta.get('slide_instances') or 0), 'appearance')} · built {E(meta.get('built',''))}{f" · {n_ai} with an AI description" if n_ai else ""}.
-Dates on cards are the earliest and latest deck dates {lab('inferred')}.</p>
+<form action="/" autocomplete="off" id="f"><input class="search" id="q" name="q" value="{E(q)}" placeholder="Find a slide…" autofocus>
+<div class="bar">{seg}
+<label><input type="hidden" name="mine" value="0"><input type="checkbox" name="mine" value="1" id="mine" {"checked" if mine_flag(qs) else ""}> Only mine</label>
+<details class="filters" id="filters"><summary>Filters{f" ({active})" if active else ""}</summary><div class="panel">
+<div id="scope" {'style="display:none"' if hw == "meaning" else ""}>Search in: {scopes}</div>
+<div>Language {lab('inferred')}: <select name="lang" id="lang">{lang_sel}</select></div>
+<div>{chk("star", '<span class="star">★</span> starred only')} {chk("retired", "include retired slides")}</div>
+<div>{chk("hidden", "include slides hidden everywhere")} {chk("all", "show every copy")}</div>
+<div class="small muted">“Only mine” {mine_note(c) or "leaves out no deck"}</div></div></details>
+</div></form>
 <div class="grid" id="res">{results_html(res)}</div>
 <script>
 const q=document.getElementById('q'),res=document.getElementById('res');let t,seq=0;const ASK={json.dumps(settings.MEANING == "claude")};
 function meaning(){{const h=document.querySelector('#how input:checked');return !!(h&&h.value==='meaning')}}
+function count(){{let n=0;const lg=document.getElementById('lang').value;if(lg)n++;const sc=document.querySelector('#scope input:checked');
+if(!meaning()&&sc&&sc.value!=='all')n++;for(const k of['star','retired','hidden','all'])if(document.getElementById(k).checked)n++;
+document.querySelector('#filters summary').textContent='Filters'+(n?' ('+n+')':'')}}
 function run(){{const p=new URLSearchParams({{q:q.value}});const sc=document.querySelector('#scope input:checked');const m=meaning();
-const so=document.getElementById('scope');if(so)so.style.display=m?'none':'';if(document.getElementById('how'))p.set('how',m?'meaning':'words');if(!m&&sc&&sc.value!=='all')p.set('in',sc.value);p.set('mine',document.getElementById('mine').checked?'1':'0');
-const lg=document.querySelector('#langs input:checked');if(lg&&lg.value)p.set('lang',lg.value);
-if(document.getElementById('hidden').checked)p.set('hidden','1');if(document.getElementById('all').checked)p.set('all','1');history.replaceState(null,'','/?'+p);
+document.getElementById('scope').style.display=m?'none':'';if(document.getElementById('how'))p.set('how',m?'meaning':'words');
+if(!m&&sc&&sc.value!=='all')p.set('in',sc.value);p.set('mine',document.getElementById('mine').checked?'1':'0');
+const lg=document.getElementById('lang').value;if(lg)p.set('lang',lg);
+for(const k of['star','retired','hidden','all'])if(document.getElementById(k).checked)p.set(k,'1');count();history.replaceState(null,'','/?'+p);
 const my=++seq;if(m&&ASK&&q.value.trim())res.innerHTML='<p class="muted">Asking Claude…</p>';fetch('/api/search?'+p).then(r=>r.ok?r.text():Promise.reject(r.status))
-.then(h=>{{if(my===seq)res.innerHTML=h}}).catch(e=>{{if(my===seq)res.innerHTML='<p class="warn">Search failed ('+e+').</p>'}})}}
+.then(h=>{{if(my===seq){{res.innerHTML=h;markPins()}}}}).catch(e=>{{if(my===seq)res.innerHTML='<p class="warn">Search failed ('+e+').</p>'}})}}
 q.addEventListener('input',()=>{{clearTimeout(t);if(meaning()&&ASK){{seq++;res.innerHTML=q.value.trim()?'<p class="muted">Press Enter to ask Claude.</p>':'';return}}t=setTimeout(run,meaning()?350:120)}});
 document.getElementById('f').addEventListener('submit',e=>{{e.preventDefault();clearTimeout(t);run()}});
-document.querySelectorAll('#mine,#hidden,#all,#scope input,#langs input,#how input').forEach(e=>e.addEventListener('change',run));
-document.addEventListener('keydown',e=>{{if(e.key==='/'&&document.activeElement!==q){{e.preventDefault();q.focus();q.select()}}}});
+document.querySelectorAll('#mine,#star,#retired,#hidden,#all,#lang,#scope input,#how input').forEach(e=>e.addEventListener('change',run));
+document.addEventListener('click',e=>{{const d=document.getElementById('filters');if(d.open&&!d.contains(e.target))d.open=false}});
 </script>"""
     return page("Search", body)
 
@@ -820,7 +947,7 @@ def preview_notes(dropped: list[str]) -> str:
 def with_same(vid: str, r: dict, m=None) -> str:
     """A result card with a button that records both as one slide."""
     if m is not None:
-        r["lang"], r["lang_label"], _ = m.lang(r["vid"])
+        dress(m, r)
     return f'<div>{card(r)}<button class="btn mini" {act_attr({"op": "same", "a": vid, "b": r["vid"]})}>+ same slide</button></div>'
 
 
@@ -847,7 +974,7 @@ def version_page(c, vid: str) -> bytes | None:
 
     def mate_card(x):
         r = dict(c.execute(FACE_SQL, (x,)).fetchone())
-        r["lang"], r["lang_label"], _ = m.lang(x)
+        dress(m, r)
         return f'<div>{card(r)}<button class="btn mini" {act_attr({"op": "split", "a": vid, "b": x})}>not the same slide</button></div>'
     split_note = ("<p class=\"small warn\">You said some of these are not the same slide, so they are not counted as one.</p>"
                   if look in m.split else "")
@@ -898,9 +1025,10 @@ def version_page(c, vid: str) -> bytes | None:
 <div class="two"><div>
 <img class="big" id="big" src="{R(rep['full'])}" alt="">
 <div style="margin-top:10px"><button class="btn" onclick="document.getElementById('big').requestFullscreen()">Present (F)</button>
-<a class="btn" href="/d/{E(rep['deck_sha'])}#s{rep['idx']}">Open deck</a></div>{approx}
+<a class="btn" href="/d/{E(rep['deck_sha'])}#s{rep['idx']}">Open deck</a>{mark_buttons(m, vid)}</div>{approx}
 </div><div class="facts">
 <h1>{E(title[:200])}</h1>
+{mark_note(m, vid)}
 <div>Appears <b>{v['n_instances']}</b> time{"s" if v['n_instances'] != 1 else ""} in <b>{v['n_decks']}</b> deck{"s" if v['n_decks'] != 1 else ""} {lab('derived')}</div>
 <div>First seen <b>{E(v['first_date'] or '?')}</b>, last seen <b>{E(v['last_date'] or '?')}</b> {lab('inferred')}
 <div class="small muted">Earliest and latest of the dates of the decks it appears in. A deck's date comes from its file name, else its last save, else a date stamped inside the file. The basis for each deck is in the table below.</div>{future_note(v['last_date'])}</div>
@@ -922,9 +1050,41 @@ def version_page(c, vid: str) -> bytes | None:
 {f'<h2>Same words, different version {lab("derived")}</h2><p class="small muted">Identical text once case and punctuation are ignored (footers, dates and slide numbers left out); the design, images or notes differ.</p><div class="grid">' + ''.join(with_same(vid, dict(r), m) for r in same_text) + '</div>' if same_text else ''}
 {close_in_meaning(c, m, vid, set(mates) | {s["vid"] for s in same_text} | {s["vid"] for s in similar})}
 {f'<h2>Similar layout (often just the same template) {lab("derived")}</h2><p class="small muted">Rendered slides differ in at most 6 of 64 picture fingerprint bits, whatever their words. Mostly the same template; sometimes the same slide edited or translated. Use “+ same slide” for those. Previews that are almost one flat colour are left out.</p><div class="grid">' + ''.join(with_same(vid, r, m) for r in similar) + '</div>' if similar else ''}
-<script>document.addEventListener('keydown',e=>{{if((e.key==='f'||e.key==='F')&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.target.matches('input,select,textarea'))document.getElementById('big').requestFullscreen()}})</script>
+<script>document.addEventListener('keydown',e=>{{if(e.metaKey||e.ctrlKey||e.altKey||e.repeat||e.target.matches('input,select,textarea'))return;
+const k=e.key.toLowerCase();if(k==='f')document.getElementById('big').requestFullscreen();
+else if(k==='s')document.getElementById('starbtn').click();else if(k==='b')document.getElementById('boardbtn').click()}});
+document.getElementById('retirebtn').addEventListener('click',()=>{{const on=document.getElementById('retirebtn').dataset.on==='1';
+if(on)return actReload({{op:'mark',vid:{json.dumps(vid)},value:'none'}}).catch(()=>{{}});
+const why=prompt('Retire this slide: it is left out of search unless you ask for retired slides. Why? (optional, for example “numbers out of date”)');
+if(why!==null)actReload({{op:'mark',vid:{json.dumps(vid)},value:'retire',note:why}}).catch(()=>{{}})}});
+document.getElementById('boardbtn').addEventListener('click',()=>{{pin({json.dumps(vid)}).then(ok=>{{if(ok)document.getElementById('boardbtn').textContent='✓ On the lightboard'}})}});
+</script>
 """
     return page(title[:60], body)
+
+
+def mark_buttons(m, vid: str) -> str:
+    mk = m.mark(vid)
+    v = mk[0] if mk else None
+    star = (f'<button class="btn" id="starbtn" {act_attr({"op": "mark", "vid": vid, "value": "none" if v == "star" else "star"})}>'
+            + ("★ Starred" if v == "star" else "☆ Star (S)") + "</button>")
+    on = vid in board_family(board_now(), m)
+    board = f'<button class="btn" id="boardbtn">{"✓ On the lightboard" if on else "+ Lightboard (B)"}</button>'
+    retire = (f'<button class="btn" id="retirebtn" data-on="{"1" if v == "retire" else "0"}">'
+              + ("Bring back" if v == "retire" else "Retire") + "</button>")
+    return star + board + retire
+
+
+def mark_note(m, vid: str) -> str:
+    mk = m.mark(vid)
+    if not mk:
+        return ""
+    v, at, note = mk
+    when = nice_date(at)
+    if v == "star":
+        return f'<div class="mark"><span class="star">★</span> Starred by you on {when} {lab("confirmed")}</div>'
+    return (f'<div class="mark ret">Retired by you on {when}{": " + E(note) if note else ""} {lab("confirmed")}'
+            f'<div class="small muted">Left out of search unless you tick “include retired slides” under Filters.</div></div>')
 
 
 def nice_date(at: str | None) -> str:
@@ -989,9 +1149,7 @@ def close_in_meaning(c, m, vid: str, skip: set) -> str:
         f = c.execute(FACE_SQL, (x,)).fetchone()
         if not f:
             continue
-        r = dict(f, found="meaning", score=round(s, 3))
-        r["lang"], r["lang_label"], _ = m.lang(x)
-        out.append(r)
+        out.append(dress(m, dict(f, found="meaning", score=round(s, 3))))
         if len(out) == 12:
             break
     if not out:
@@ -1091,6 +1249,9 @@ def describe(e: dict | None, m) -> str:
         nm = nm or (m.i.decks.get(ds[0], {}).get("name") if ds else None) or "a deck"
         more = f" (and {plural(len(ds) - 1, 'more deck')} with the same name)" if len(ds) > 1 else ""
         return f"Deck “{nm[:60]}”{more}: {D.OWNER.get(e.get('value'), e.get('value'))}"
+    if op == "mark":
+        what = {"star": "Starred", "retire": "Retired", "none": "Star or retirement taken off"}.get(e.get("value"), "Marked")
+        return f"{what}: {name(e.get('in'))}" + (f" ({e['note'][:80]})" if e.get("note") else "")
     if op == "undo":
         return "Undo of: " + describe(m.s.by_id.get(e.get("ref")), m)
     return str(op)
@@ -1215,6 +1376,16 @@ def expand(body: dict, m) -> tuple[dict | None, str | None]:
         guess = m.i.lang.get(v, (None, "none", ""))
         return {"op": "lang", "in": sorted(m.i.look_vids[m.i.look_of[v]]), "lang": code,
                 "basis": {"from": "slide page", "guess": guess[0], "guess_how": guess[1]}}, None
+    if op == "mark":
+        v, value = body.get("vid"), body.get("value")
+        if not (isinstance(v, str) and v in m.i.v):
+            return None, "unknown slide"
+        ev = {"op": "mark", "in": sorted(m.group_vids(m.group_key(v))), "value": value,
+              "basis": {"from": "slide page", "was": (m.mark(v) or (None,))[0]}}
+        note = body.get("note")
+        if isinstance(note, str) and note.strip():
+            ev["note"] = note.strip()[:500]
+        return ev, None
     if op == "split":
         a, b = body.get("a"), body.get("b")
         if not (isinstance(a, str) and isinstance(b, str) and a in m.i.v and b in m.i.v and a != b
@@ -1586,9 +1757,10 @@ def deck_page(c, sha: str) -> bytes | None:
         other = m.go_to(f)[0] != m.i.look_of.get(vid, vid)
         return f' · <span class="ok">✓ {plural(n, "look")}</span>' + (" · another look is the go-to" if other else "")
     tiles = "".join(
-        f'<a id="s{s["idx"]}" class="card {"hid" if s["hidden"] else ""}" href="/v/{E(s["content_hash"])}">'
+        f'<div class="cw" id="s{s["idx"]}"><a class="card {"hid" if s["hidden"] else ""}" href="/v/{E(s["content_hash"])}">'
         f'<img loading="lazy" src="{R(s["thumb"])}"><div class="m">{s["idx"]}{" · hidden" if s["hidden"] else ""}'
-        f'{" · in " + str(s["n_decks"]) + " decks" if s["n_decks"] > 1 else ""}{badge(s["content_hash"])}</div></a>' for s in slides)
+        f'{" · in " + str(s["n_decks"]) + " decks" if s["n_decks"] > 1 else ""}{badge(s["content_hash"])}</div></a>'
+        f'<button class="pin" type="button" data-pin="{E(s["content_hash"])}">+</button></div>' for s in slides)
     frows = "".join(f'<tr><td>{E(f["location"])}</td><td class="small" style="word-break:break-all">{E(f["path"])}</td>'
                     f'<td class="small">{E((f["mtime"] or "")[:10])}</td></tr>' for f in files)
     fonts = ", ".join(json.loads(d["embedded_fonts"] or "[]"))
@@ -1688,6 +1860,7 @@ def about_page(c) -> bytes:
 <div>{plural(int(meta.get('candidates') or 0), 'PowerPoint file')} found by name. {oo} {was(oo)} online-only cloud {'placeholder' if oo == 1 else 'placeholders'} and {was(oo)} never read or downloaded. {guard}{(' ' + str(ow) + ' ' + was(ow) + ' outside the date window.') if ow else ''}</div>
 <div>{plural(int(meta.get('decks') or 0), 'unique deck')} from {plural(int(meta.get('files') or 0), 'file')}; {plural(int(meta.get('slide_instances') or 0), 'slide appearance')}; {plural(int(meta.get('versions') or 0), 'unique slide')}.</div>
 <div>Inventory run {E(meta.get('inventory_run',''))}; database built {E(meta.get('built',''))}.</div>
+<div>{plural(c.execute("SELECT count(*) FROM ai.captions").fetchone()[0] if has_ai(c) else 0, "slide")} with an AI description {ai_lab()}.</div>
 {gaps}
 <div>Rendering by the vendored slideflow-core v1.1.0 engine (MIT), with small local fixes. Previews are approximate where marked.</div></div>
 {ai_section(c)}
@@ -1828,6 +2001,265 @@ def save_settings(body: dict) -> tuple[int, dict]:
         return 400, {"error": str(e)}
     return 200, {"saved": [settings.SPEC[k][5] for k in saved] or ["nothing changed"]}
 
+# ---------------------------------------------------------------------------
+# Lightboards
+# ---------------------------------------------------------------------------
+
+def known_vid(c):
+    return lambda v: c.execute("SELECT 1 FROM versions WHERE vid = ?", (v,)).fetchone() is not None
+
+
+def slide_row(c, vid: str):
+    return c.execute("SELECT v.*, s.thumb, s.full, s.body, s.idx, s.deck_sha, d.name AS deck_name, d.best_date "
+                     "FROM versions v JOIN slides s ON s.id = v.rep_slide JOIN decks d ON d.sha = s.deck_sha "
+                     "WHERE v.vid = ?", (vid,)).fetchone()
+
+
+def boards_page(c) -> bytes:
+    cur = B.current(DATA)
+    rows = []
+    for b in B.all_boards(DATA):
+        vs = B.vids(b)
+        thumbs = ""
+        for v in vs[:8]:
+            r = slide_row(c, v)
+            if r and r["thumb"]:
+                thumbs += f'<img loading="lazy" src="{R(r["thumb"])}" alt="" style="width:110px;aspect-ratio:16/9;object-fit:contain;background:#111">'
+        use = ("<span class=\"ok small\">“+” adds here</span>" if b["id"] == cur else
+               f'<button class="btn mini" data-use="{b["id"]}">Use for “+”</button>')
+        rows.append(f'<tr><td><a href="/b/{b["id"]}"><b>{E(b["name"])}</b></a><div class="small muted">'
+                    f'{plural(len(vs), "slide")} · changed {E(nice_date(b.get("updated")))}</div>{use}</td>'
+                    f'<td><div class="looks">{thumbs}</div></td></tr>')
+    table = ("<table>" + "".join(rows) + "</table>") if rows else '<p class="muted">No lightboards yet.</p>'
+    return page("Lightboards", f"""<h1>Lightboards</h1>
+<p class="small muted">Collect the slides for a new deck: press “+” on any slide (or B on a slide page). On the lightboard, put them
+in order, add sections, choose which look to use, write a note per slide, have Claude check the facts, and export a pack
+for an AI to build the deck in your template.</p>
+<form id="nb" class="bar"><input id="nbn" class="bbrief" style="max-width:520px" placeholder="New lightboard: client and occasion, for example “Boliden kickoff, March”">
+<button class="btn">Create</button></form>
+{table}
+<script>
+document.getElementById('nb').addEventListener('submit',e=>{{e.preventDefault();post('/api/board',{{op:'create',name:document.getElementById('nbn').value}})
+.then(j=>location.href='/b/'+j.id).catch(e=>alert('Not created: '+e))}});
+document.querySelectorAll('[data-use]').forEach(b=>b.addEventListener('click',()=>post('/api/board',{{op:'use',id:b.dataset.use}}).then(()=>location.reload())));
+</script>""")
+
+
+def check_html(chk: dict | None) -> str:
+    if not chk:
+        return ""
+    items = chk.get("items") or []
+    who = f'{E(ONLINE.model_name(chk.get("model")))}, {E(nice_date(chk.get("at")))}'
+    if not items:
+        return f'<div class="small muted" style="margin-top:6px">Fact check: nothing to check ({who}) {ai_lab()}</div>'
+    li = "".join(f'<li><b>{"Check" if x.get("level") == "check" else "Verify"}:</b> {E(x.get("claim", ""))}'
+                 f'{" · " + E(x["why"]) if x.get("why") else ""}{" <i>" + E(x["check"]) + "</i>" if x.get("check") else ""}</li>'
+                 for x in items)
+    return (f'<div class="checks"><b>Check before use</b> {ai_lab()} <span class="muted">({who})</span>'
+            f'<ul style="margin:4px 0;padding-left:18px">{li}</ul></div>')
+
+
+def board_page(c, bid: str) -> bytes | None:
+    b = B.load(DATA, bid)
+    if not b:
+        return None
+    m = model(c)
+    cur = B.current(DATA) == b["id"]
+    rows, n, flags, checked, nsec = [], 0, 0, 0, 0
+    for it in b["items"]:
+        k = E(it["k"])
+        acts = (f'<button class="btn mini" data-mv="{k}|-1" title="Move up">↑</button>'
+                f'<button class="btn mini" data-mv="{k}|1" title="Move down">↓</button>')
+        if it.get("type") == "section":
+            nsec += 1
+            rows.append(f'<div class="brow sec" data-k="{k}"><div class="n" draggable="true" title="Drag to move">§</div>'
+                        f'<input data-sect="{k}" value="{E(it.get("title", ""))}"><div class="acts">{acts}'
+                        f'<button class="btn mini" data-del="{k}">Remove section</button></div></div>')
+            continue
+        n += 1
+        v = it["vid"]
+        r = slide_row(c, v)
+        if not r:
+            rows.append(f'<div class="brow" data-k="{k}"><div class="n" draggable="true">{n}</div><div class="muted">'
+                        f'Not in this build</div><div class="warn small">This slide is not in the current archive: its decks '
+                        f'are gone or not read yet. It comes back when they return.</div><div class="acts">{acts}'
+                        f'<button class="btn mini" data-del="{k}">Remove</button></div></div>')
+            continue
+        r = dress(m, dict(r))
+        chk = b["checks"].get(v)
+        if chk:
+            checked += 1
+            flags += len(chk.get("items") or [])
+        title = r["title"] or (r["body"] or "").split("\n")[0] or "(no text)"
+        key = m.group_key(v)
+        looks = []
+        if key[0] == "fam":
+            looks = m.looks_of_fam(key[1])
+        cur_look = m.i.look_of.get(v, v)
+        looks_html = ""
+        if len(looks) > 1:
+            looks_html = ('<div class="small muted" style="margin-top:6px">Other looks of this slide: click one to use it</div><div class="looks">'
+                          + "".join(f'<button type="button" class="{"cur" if x == cur_look else ""}" data-swap="{k}|{E(x)}" '
+                                    f'title="{E(m.i.span(m.i.look_vids[x])["last"] or "?")}"><img loading="lazy" '
+                                    f'src="{R(m.i.v[x]["thumb"])}" alt=""></button>' for x in looks[:12]) + "</div>")
+        star = '<span class="star">★</span> ' if r.get("mark") == "star" else ""
+        ret = ' · <span class="warn">retired</span>' if r.get("mark") == "retire" else ""
+        rows.append(f'''<div class="brow" data-k="{k}"><div class="n" draggable="true" title="Drag to move">{n}</div>
+<div><a href="/v/{E(v)}"><img loading="lazy" src="{R(r["thumb"])}" alt=""></a>{looks_html}</div>
+<div><div><a href="/v/{E(v)}">{star}{E(title[:140])}</a></div>
+<div class="small muted">{E(r["deck_name"] or "")}, slide {r["idx"]} · {years(r)} · {plural(r["n_decks"], "deck")}{ret}</div>
+<textarea data-note="{k}" rows="2" placeholder="Note for the new deck, for example “keep the photo, update the numbers”">{E(it.get("note", ""))}</textarea>
+{check_html(chk)}</div>
+<div class="acts">{acts}<button class="btn mini" data-sec="{k}">+ Section above</button><button class="btn mini" data-del="{k}">Remove</button></div></div>''')
+    model_now = ONLINE.model_name(settings.FACTCHECK_MODEL)
+    if n and checked:
+        status = (f'Facts checked for {checked} of {plural(n, "slide")} {ai_lab()}: '
+                  + (f'<b class="warn">{plural(flags, "thing")} to check before use</b>.' if flags else "nothing flagged."))
+    elif n:
+        status = (f'Not fact-checked yet. {E(model_now)} reads each slide’s picture, text and notes and lists figures, '
+                  f'years and claims to check; roughly a cent a slide.')
+    else:
+        status = 'Empty. Press “+” on any slide in search, or B on a slide page, to add it here.'
+    ex = (b.get("exports") or [None])[0]
+    last = (f'<div class="small">Last export, {E(nice_date(ex["at"]))}: <code>{E(ex["path"])}</code> '
+            f'<button class="btn mini" id="reveal">Show in Finder</button></div>' if ex else "")
+    use = "" if cur else '<button class="btn" id="use">Use for “+”</button>'
+    body = f"""<input class="bname" id="bname" value="{E(b["name"])}" aria-label="Name">
+<div class="small muted" style="margin:6px 0 10px">{plural(n, "slide")}{f" in {plural(nsec, 'section')}" if nsec else ""}
+· created {E(nice_date(b.get("created")))}{" · “+” adds here" if cur else ""}</div>
+<textarea class="bbrief" id="brief" rows="3" placeholder="Brief for the new deck: audience, purpose, length, language, anything the AI should know">{E(b.get("brief", ""))}</textarea>
+<div class="bar"><a class="btn" href="/b/{b["id"]}/show">Show full screen</a><button class="btn" id="check">Check facts with Claude</button>
+<button class="btn" id="export">Export pack</button><button class="btn" id="addsec">+ Section</button>{use}
+<button class="btn" id="delb">Delete</button><span id="bmsg" class="small"></span></div>
+<div class="small" style="margin-bottom:6px">{status}</div>{last}
+<div id="rows">{"".join(rows)}</div>
+<script>
+const BID={json.dumps(b["id"])};const msg=document.getElementById('bmsg');
+function keys(){{return [...document.querySelectorAll('#rows .brow')].map(x=>x.dataset.k)}}
+function ch(o){{return post('/api/board',Object.assign({{id:BID}},o))}}
+function re(o){{return ch(o).then(()=>location.reload()).catch(e=>alert('Not saved: '+e))}}
+function said(t,warn){{msg.innerHTML=warn?'<span class="warn">'+String(t).replace(/</g,'&lt;')+'</span>':t}}
+function saved(p){{p.then(()=>said('<span class="ok">Saved</span>')).catch(e=>said('Not saved: '+e,1))}}
+document.getElementById('bname').addEventListener('change',e=>saved(ch({{op:'rename',name:e.target.value}})));
+document.getElementById('brief').addEventListener('change',e=>saved(ch({{op:'brief',brief:e.target.value}})));
+document.querySelectorAll('[data-note]').forEach(t=>t.addEventListener('change',()=>saved(ch({{op:'note',k:t.dataset.note,note:t.value}}))));
+document.querySelectorAll('[data-sect]').forEach(t=>t.addEventListener('change',()=>saved(ch({{op:'retitle',k:t.dataset.sect,title:t.value}}))));
+document.querySelectorAll('[data-del]').forEach(b=>b.addEventListener('click',()=>re({{op:'remove',k:b.dataset.del}})));
+document.querySelectorAll('[data-swap]').forEach(b=>b.addEventListener('click',()=>{{const [k,v]=b.dataset.swap.split('|');re({{op:'swap',k,vid:v}})}}));
+document.querySelectorAll('[data-mv]').forEach(b=>b.addEventListener('click',()=>{{const [k,d]=b.dataset.mv.split('|');const ks=keys(),i=ks.indexOf(k),j=i+(+d);
+if(j<0||j>=ks.length)return;ks.splice(i,1);ks.splice(j,0,k);re({{op:'order',keys:ks}})}}));
+function sec(at){{const t=prompt('Section title:');if(t)re({{op:'section',title:t,at}})}}
+document.querySelectorAll('[data-sec]').forEach(b=>b.addEventListener('click',()=>sec(b.dataset.sec)));
+document.getElementById('addsec').addEventListener('click',()=>sec(null));
+const ub=document.getElementById('use');if(ub)ub.addEventListener('click',()=>re({{op:'use'}}));
+document.getElementById('delb').addEventListener('click',()=>{{if(confirm('Delete this lightboard? It is moved to boards/deleted in the data folder, not erased.'))
+ch({{op:'delete'}}).then(()=>location.href='/boards').catch(e=>alert(e))}});
+document.getElementById('check').addEventListener('click',e=>{{e.target.disabled=true;said('Asking Claude to check the slides… this takes a minute or two.');
+check(false,e.target)}});
+function check(again,btn){{post('/api/board/check',{{id:BID,again}}).then(j=>{{
+if(j.already){{btn.disabled=false;said('All '+j.already+' slides are checked already. <button class="btn" id="again">Check them all again</button>');
+document.getElementById('again').addEventListener('click',ev=>{{ev.target.disabled=true;said('Asking Claude to check every slide again… this takes a minute or two.');check(true,btn)}});return}}
+said('<span class="ok">Checked '+j.checked+' slides</span> in '+j.seconds+' s for about $'+(j.cost_usd||0).toFixed(3)+'.'
++(j.missing?' <span class="warn">'+j.missing+' not answered: press again to retry.</span>':'')+(j.errors&&j.errors.length?' <span class="warn">'+j.errors.join('; ').replace(/</g,'&lt;')+'</span>':''));
+if(!j.missing&&!(j.errors&&j.errors.length))setTimeout(()=>location.reload(),1200)}})
+.catch(err=>{{btn.disabled=false;said('Fact check failed: '+err,1)}})}}
+document.getElementById('export').addEventListener('click',e=>{{e.target.disabled=true;said('Writing the pack…');
+post('/api/board/export',{{id:BID}}).then(j=>{{said('<span class="ok">Exported '+j.slides+' slides</span> to '+String(j.path).replace(/</g,'&lt;')+(j.warnings&&j.warnings.length?'. <span class="warn">'+j.warnings.map(w=>String(w).replace(/</g,'&lt;')).join('; ')+' (also in its README.md)</span>':''));
+if(!(j.warnings&&j.warnings.length))setTimeout(()=>location.reload(),1500);else e.target.disabled=false}})
+.catch(err=>{{e.target.disabled=false;said('Export failed: '+err,1)}})}});
+const rv=document.getElementById('reveal');if(rv)rv.addEventListener('click',()=>post('/api/board/reveal',{{id:BID}}).catch(e=>alert(e)));
+let drag=null;
+document.querySelectorAll('#rows .n[draggable]').forEach(h=>{{const row=h.closest('.brow');
+h.addEventListener('dragstart',e=>{{drag=row;row.classList.add('drag');e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',row.dataset.k)}});
+h.addEventListener('dragend',()=>{{drag=null;row.classList.remove('drag');document.querySelectorAll('.over').forEach(x=>x.classList.remove('over'))}})}});
+document.querySelectorAll('#rows .brow').forEach(row=>{{row.addEventListener('dragover',e=>{{if(drag&&drag!==row){{e.preventDefault();row.classList.add('over')}}}});
+row.addEventListener('dragleave',()=>row.classList.remove('over'));
+row.addEventListener('drop',e=>{{e.preventDefault();row.classList.remove('over');if(!drag||drag===row)return;const ks=keys().filter(x=>x!==drag.dataset.k);
+ks.splice(ks.indexOf(row.dataset.k),0,drag.dataset.k);re({{op:'order',keys:ks}})}})}});
+</script>"""
+    return page(b["name"][:60], body)
+
+
+def board_show(c, bid: str) -> bytes | None:
+    """The lightboard as a full-screen slide show: arrows, space, Esc."""
+    b = B.load(DATA, bid)
+    if not b:
+        return None
+    sl = []
+    for it in b["items"]:
+        if it.get("type") == "section":
+            sl.append({"t": it.get("title", "")})
+        else:
+            r = slide_row(c, it["vid"])
+            if r and r["full"]:
+                sl.append({"i": R(r["full"]).replace("&amp;", "&")})
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{E(b["name"])} · show</title>
+<style>{CSS}</style></head><body><div class="show" id="sh"><img id="im" alt=""><h1 id="tt" style="font-size:54px"></h1>
+<div class="no" id="no"></div></div>
+<script>
+const SL={json.dumps(sl)};let i=0;const im=document.getElementById('im'),tt=document.getElementById('tt'),no=document.getElementById('no');
+function draw(){{const s=SL[i]||{{}};im.style.display=s.i?'':'none';tt.style.display=s.t!=null?'':'none';if(s.i)im.src=s.i;tt.textContent=s.t||'';
+no.textContent=SL.length?(i+1)+' / '+SL.length+' · ← → · Esc back':'Nothing on this lightboard yet · Esc back'}}
+function go(d){{i=Math.max(0,Math.min(SL.length-1,i+d));draw()}}
+document.addEventListener('keydown',e=>{{if(['ArrowRight','ArrowDown',' ','PageDown','Enter'].includes(e.key)){{e.preventDefault();go(1)}}
+else if(['ArrowLeft','ArrowUp','PageUp','Backspace'].includes(e.key)){{e.preventDefault();go(-1)}}
+else if(e.key==='Home'){{i=0;draw()}}else if(e.key==='End'){{i=SL.length-1;draw()}}
+else if(e.key==='Escape'&&!document.fullscreenElement)location.href='/b/{b["id"]}';
+else if(e.key==='f'||e.key==='F')document.documentElement.requestFullscreen()}});
+document.getElementById('sh').addEventListener('click',()=>{{if(!document.fullscreenElement)document.documentElement.requestFullscreen().catch(()=>{{}});go(1)}});
+SL.forEach(s=>{{if(s.i){{const p=new Image();p.src=s.i}}}});draw();
+</script></body></html>""".encode()
+
+
+def board_check(body: dict) -> tuple[int, dict]:
+    """Fact-check the slides on a lightboard that have not been checked yet
+    (all of them with again: true)."""
+    import export as X
+    b = B.load(DATA, body.get("id"))
+    if not b:
+        return 404, {"error": "no such lightboard; reload the page"}
+    todo = [v for v in dict.fromkeys(B.vids(b)) if body.get("again") or v not in b["checks"]]
+    if not todo:
+        return 200, {"ok": True, "checked": 0, "already": len(set(B.vids(b)))}
+    with contextlib.closing(conn()) as c:
+        todo = [v for v in todo if known_vid(c)(v)]
+        try:
+            checks, facts = X.fact_check(c, b, todo)
+        except ONLINE.Unavailable as e:
+            return 503, {"error": str(e)}
+    B.add_checks(DATA, b["id"], checks)
+    return 200, {"ok": True, "checked": len(checks), "cost_usd": facts.get("cost_usd"),
+                 "seconds": round((facts.get("ms") or 0) / 1000, 1), "missing": len(facts.get("missing") or []),
+                 "errors": facts.get("errors") or []}
+
+
+def export_root() -> Path:
+    return Path(settings.EXPORT_DIR or "~/Documents/Slide Atlas exports").expanduser()
+
+
+def board_export(body: dict) -> tuple[int, dict]:
+    import export as X
+    b = B.load(DATA, body.get("id"))
+    if not b:
+        return 404, {"error": "no such lightboard; reload the page"}
+    if not B.vids(b):
+        return 400, {"error": "the lightboard is empty"}
+    with contextlib.closing(conn()) as c:
+        info = X.export_pack(c, b, DATA, export_root(), settings.TEMPLATE or None)
+    B.add_export(DATA, b["id"], {"path": info["path"], "slides": info.get("slides")})
+    return 200, {"ok": True, **info}
+
+
+def board_reveal(body: dict) -> tuple[int, dict]:
+    b = B.load(DATA, body.get("id"))
+    ex = (b or {}).get("exports") or []
+    if not ex or not Path(ex[0]["path"]).is_dir():
+        return 404, {"error": "the last export folder is not there any more"}
+    if sys.platform == "darwin":
+        subprocess.run(["open", ex[0]["path"]], check=False, timeout=10)
+        return 200, {"ok": True}
+    return 200, {"ok": True, "path": ex[0]["path"]}
+
 
 # ---------------------------------------------------------------------------
 # HTTP
@@ -1867,7 +2299,7 @@ class Handler(BaseHTTPRequestHandler):
     def not_allowed(self):
         if (self.headers.get("Host") or "").lower() not in self.allowed_hosts:
             return self.send(421, b"misdirected request", "text/plain")
-        return self.send(405, b"method not allowed: this app only answers GET, and POST to /api/decide and /api/settings", "text/plain",
+        return self.send(405, b"method not allowed: this app only answers GET, and POST to its own /api/ routes", "text/plain",
                          extra={"Allow": "GET"})
 
     do_HEAD = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = not_allowed
@@ -1878,7 +2310,8 @@ class Handler(BaseHTTPRequestHandler):
         if host not in self.allowed_hosts:
             return self.send(421, b"misdirected request", "text/plain")
         route = urllib.parse.urlparse(self.path).path
-        if route not in ("/api/decide", "/api/settings", "/api/settings/test"):
+        if route not in ("/api/decide", "/api/settings", "/api/settings/test", "/api/board", "/api/board/check",
+                         "/api/board/export", "/api/board/reveal"):
             return self.not_allowed()
         origin = self.headers.get("Origin")
         site = self.headers.get("Sec-Fetch-Site")
@@ -1902,6 +2335,20 @@ class Handler(BaseHTTPRequestHandler):
                 code, out = save_settings(body)
             elif route == "/api/settings/test":
                 code, out = 200, ONLINE.test()
+            elif route == "/api/board":
+                with contextlib.closing(conn()) as c:
+                    mm = []
+                    def same(v):
+                        if not mm:
+                            mm.append(model(c))
+                        return mm[0].group_vids(mm[0].group_key(v))
+                    code, out = B.change(DATA, body, known_vid(c), same)
+            elif route == "/api/board/check":
+                code, out = board_check(body)
+            elif route == "/api/board/export":
+                code, out = board_export(body)
+            elif route == "/api/board/reveal":
+                code, out = board_reveal(body)
             else:
                 code, out = decide(body)
         except ValueError:
@@ -1918,6 +2365,9 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(u.query)
         p = urllib.parse.unquote(u.path)
+        site = self.headers.get("Sec-Fetch-Site")
+        if site and site not in ("same-origin", "none"):
+            qs["how"] = ["words"]   # a page on another site cannot start a paid search by meaning
         settings.reload()
         try:
             if p.startswith("/r/"):
@@ -1941,9 +2391,12 @@ your decks and build it, then reload this page.</p>"""))
                     return self.send(200, home(c, qs))
                 if p == "/api/search":
                     res = search(c, qs.get("q", [""])[0], flag(qs, "hidden"), mine_flag(qs), scope_of(qs),
-                                 every=flag(qs, "all"), lang=lang_of_qs(qs), how=how_of(qs))
+                                 every=flag(qs, "all"), lang=lang_of_qs(qs), how=how_of(qs),
+                                 star=flag(qs, "star"), retired=flag(qs, "retired"))
                     if qs.get("format", [""])[0] == "json":
                         for r in res["results"]:
+                            if r.get("mark"):
+                                r["mark_label"] = "confirmed"
                             r["date_label"] = "inferred"
                             r["date_basis"] = "earliest and latest deck dates; see /v/<vid> for each deck's basis"
                             if r.get("caption"):
@@ -1966,6 +2419,12 @@ your decks and build it, then reload this page.</p>"""))
                     b = review_page(c, qs)
                 elif p == "/review/history":
                     b = history_page(c)
+                elif p == "/boards":
+                    b = boards_page(c)
+                elif p.startswith("/b/") and p.endswith("/show"):
+                    b = board_show(c, p[3:-5])
+                elif p.startswith("/b/"):
+                    b = board_page(c, p[3:])
                 else:
                     b = None
             if b is None:
